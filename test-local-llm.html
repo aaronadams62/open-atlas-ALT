@@ -1,0 +1,577 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Local LLM Browser Tools Test Suite</title>
+    <style>
+        body {
+            font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+            max-width: 1200px;
+            margin: 20px auto;
+            padding: 20px;
+            background: #1a1a1a;
+            color: #e0e0e0;
+        }
+        h1 {
+            color: #4a9eff;
+            border-bottom: 2px solid #4a9eff;
+            padding-bottom: 10px;
+        }
+        .test-section {
+            background: #2a2a2a;
+            border: 1px solid #444;
+            border-radius: 8px;
+            padding: 20px;
+            margin: 20px 0;
+        }
+        .test-section h2 {
+            color: #6db3ff;
+            margin-top: 0;
+        }
+        .config {
+            background: #333;
+            padding: 15px;
+            border-radius: 5px;
+            margin-bottom: 15px;
+        }
+        input {
+            width: 100%;
+            padding: 8px;
+            margin: 5px 0;
+            background: #444;
+            border: 1px solid #666;
+            color: #fff;
+            border-radius: 4px;
+            font-size: 14px;
+        }
+        button {
+            background: #4a9eff;
+            color: white;
+            border: none;
+            padding: 12px 24px;
+            margin: 5px 5px 5px 0;
+            border-radius: 5px;
+            cursor: pointer;
+            font-size: 14px;
+            font-weight: 500;
+        }
+        button:hover {
+            background: #3a8eef;
+        }
+        button:disabled {
+            background: #555;
+            cursor: not-allowed;
+        }
+        .result {
+            background: #1a1a1a;
+            border: 1px solid #444;
+            border-radius: 5px;
+            padding: 15px;
+            margin-top: 15px;
+            white-space: pre-wrap;
+            font-family: 'Courier New', monospace;
+            font-size: 13px;
+            max-height: 500px;
+            overflow-y: auto;
+        }
+        .success {
+            border-left: 4px solid #4caf50;
+        }
+        .error {
+            border-left: 4px solid #f44336;
+        }
+        .loading {
+            border-left: 4px solid #ff9800;
+        }
+        .status {
+            display: inline-block;
+            padding: 4px 12px;
+            border-radius: 12px;
+            font-size: 12px;
+            font-weight: bold;
+            margin-left: 10px;
+        }
+        .status.pass {
+            background: #4caf50;
+            color: white;
+        }
+        .status.fail {
+            background: #f44336;
+            color: white;
+        }
+        .status.running {
+            background: #ff9800;
+            color: white;
+        }
+        pre {
+            background: #0a0a0a;
+            padding: 10px;
+            border-radius: 4px;
+            overflow-x: auto;
+        }
+        code {
+            color: #7dd3fc;
+        }
+        .screenshot-preview {
+            max-width: 100%;
+            max-height: 400px;
+            margin: 10px 0;
+            border: 2px solid #444;
+            border-radius: 4px;
+        }
+    </style>
+</head>
+<body>
+    <h1>🧪 Local LLM Browser Tools Test Suite</h1>
+    <p>Test your local LLM's compatibility with Browser Tools (function calling + vision)</p>
+
+    <div class="config">
+        <h3>Configuration</h3>
+        <label>LM Studio Endpoint URL:</label>
+        <input type="text" id="endpoint" value="http://localhost:1234/v1/chat/completions" placeholder="http://localhost:1234/v1/chat/completions">
+
+        <label>Model Name (optional):</label>
+        <input type="text" id="model" value="magistral-smal-2509" placeholder="magistral-smal-2509 or leave empty">
+
+        <label>API Key (if required):</label>
+        <input type="password" id="apiKey" placeholder="Leave empty if not required">
+    </div>
+
+    <!-- Test 1: Endpoint Reachability -->
+    <div class="test-section">
+        <h2>Test 1: Endpoint Reachability <span class="status" id="status1">Not Run</span></h2>
+        <p>Check if the LM Studio endpoint is accessible</p>
+        <button onclick="runTest1()">Run Test 1</button>
+        <div id="result1" class="result" style="display: none;"></div>
+    </div>
+
+    <!-- Test 2: Basic Function Calling -->
+    <div class="test-section">
+        <h2>Test 2: Function Calling Support <span class="status" id="status2">Not Run</span></h2>
+        <p>Test if the model supports OpenAI-style function calling</p>
+        <button onclick="runTest2()">Run Test 2</button>
+        <div id="result2" class="result" style="display: none;"></div>
+    </div>
+
+    <!-- Test 3: Vision/Image Support -->
+    <div class="test-section">
+        <h2>Test 3: Vision Support <span class="status" id="status3">Not Run</span></h2>
+        <p>Test if the model can analyze images</p>
+        <button onclick="runTest3()">Run Test 3</button>
+        <div id="result3" class="result" style="display: none;"></div>
+    </div>
+
+    <!-- Test 4: Vision + Function Calling Combined -->
+    <div class="test-section">
+        <h2>Test 4: Vision + Function Calling <span class="status" id="status4">Not Run</span></h2>
+        <p>Test if the model can analyze screenshots AND call functions</p>
+        <button onclick="runTest4()">Run Test 4</button>
+        <div id="result4" class="result" style="display: none;"></div>
+    </div>
+
+    <!-- Run All Tests -->
+    <div class="test-section">
+        <h2>Run All Tests</h2>
+        <button onclick="runAllTests()" style="background: #8b5cf6; font-size: 16px; padding: 16px 32px;">🚀 Run All Tests</button>
+        <button onclick="exportResults()" style="background: #10b981;">📥 Export Results</button>
+    </div>
+
+    <script>
+        const testResults = {};
+
+        function getConfig() {
+            return {
+                endpoint: document.getElementById('endpoint').value,
+                model: document.getElementById('model').value || undefined,
+                apiKey: document.getElementById('apiKey').value || undefined
+            };
+        }
+
+        function setStatus(testNum, status) {
+            const statusEl = document.getElementById(`status${testNum}`);
+            statusEl.textContent = status;
+            statusEl.className = 'status';
+            if (status.includes('✓') || status.includes('PASS')) {
+                statusEl.classList.add('pass');
+            } else if (status.includes('✗') || status.includes('FAIL')) {
+                statusEl.classList.add('fail');
+            } else {
+                statusEl.classList.add('running');
+            }
+        }
+
+        function showResult(testNum, content, isSuccess) {
+            const resultEl = document.getElementById(`result${testNum}`);
+            resultEl.textContent = content;
+            resultEl.style.display = 'block';
+            resultEl.className = 'result ' + (isSuccess ? 'success' : 'error');
+        }
+
+        async function runTest1() {
+            setStatus(1, 'Running...');
+            const config = getConfig();
+            const startTime = Date.now();
+
+            try {
+                const response = await fetch(config.endpoint, {
+                    method: 'POST',
+                    headers: {
+                        'Content-Type': 'application/json',
+                        ...(config.apiKey && { 'Authorization': `Bearer ${config.apiKey}` })
+                    },
+                    body: JSON.stringify({
+                        model: config.model,
+                        messages: [{ role: 'user', content: 'Hello! Please respond with just "OK"' }],
+                        max_tokens: 10
+                    })
+                });
+
+                const duration = Date.now() - startTime;
+
+                if (response.ok) {
+                    const data = await response.json();
+                    setStatus(1, '✓ PASS');
+                    testResults.test1 = { success: true, duration, data };
+                    showResult(1,
+                        `✓ Endpoint is reachable!\n\n` +
+                        `Response Time: ${duration}ms\n` +
+                        `Status: ${response.status} ${response.statusText}\n\n` +
+                        `Response:\n${JSON.stringify(data, null, 2)}`,
+                        true
+                    );
+                } else {
+                    const error = await response.text();
+                    throw new Error(`HTTP ${response.status}: ${error}`);
+                }
+            } catch (error) {
+                setStatus(1, '✗ FAIL');
+                testResults.test1 = { success: false, error: error.message };
+                showResult(1,
+                    `✗ Failed to connect to endpoint\n\n` +
+                    `Error: ${error.message}\n\n` +
+                    `Troubleshooting:\n` +
+                    `- Is LM Studio running?\n` +
+                    `- Is the local server started?\n` +
+                    `- Check the endpoint URL\n` +
+                    `- Check CORS settings if applicable`,
+                    false
+                );
+            }
+        }
+
+        async function runTest2() {
+            setStatus(2, 'Running...');
+            const config = getConfig();
+            const startTime = Date.now();
+
+            const tools = [{
+                type: "function",
+                function: {
+                    name: "click",
+                    description: "Click at specific coordinates on the page",
+                    parameters: {
+                        type: "object",
+                        properties: {
+                            x: { type: "number", description: "X coordinate" },
+                            y: { type: "number", description: "Y coordinate" }
+                        },
+                        required: ["x", "y"]
+                    }
+                }
+            }];
+
+            try {
+                const response = await fetch(config.endpoint, {
+                    method: 'POST',
+                    headers: {
+                        'Content-Type': 'application/json',
+                        ...(config.apiKey && { 'Authorization': `Bearer ${config.apiKey}` })
+                    },
+                    body: JSON.stringify({
+                        model: config.model,
+                        messages: [
+                            { role: 'user', content: 'Please click at coordinates x=500, y=300' }
+                        ],
+                        tools: tools,
+                        tool_choice: 'auto'
+                    })
+                });
+
+                const duration = Date.now() - startTime;
+                const data = await response.json();
+
+                // Check if response has tool_calls
+                const hasToolCalls = data.choices?.[0]?.message?.tool_calls?.length > 0;
+
+                if (hasToolCalls) {
+                    const toolCall = data.choices[0].message.tool_calls[0];
+                    setStatus(2, '✓ PASS');
+                    testResults.test2 = { success: true, duration, data };
+                    showResult(2,
+                        `✓ Function calling is supported!\n\n` +
+                        `Response Time: ${duration}ms\n` +
+                        `Tool Call Detected:\n` +
+                        `  Function: ${toolCall.function?.name}\n` +
+                        `  Arguments: ${toolCall.function?.arguments}\n\n` +
+                        `Full Response:\n${JSON.stringify(data, null, 2)}`,
+                        true
+                    );
+                } else {
+                    setStatus(2, '✗ FAIL');
+                    testResults.test2 = { success: false, data };
+                    showResult(2,
+                        `✗ Function calling not detected\n\n` +
+                        `The model did not return tool_calls in the expected format.\n\n` +
+                        `Response:\n${JSON.stringify(data, null, 2)}\n\n` +
+                        `Expected format:\n` +
+                        `{\n` +
+                        `  choices: [{\n` +
+                        `    message: {\n` +
+                        `      tool_calls: [{\n` +
+                        `        function: { name: "click", arguments: "{\\"x\\": 500, \\"y\\": 300}" }\n` +
+                        `      }]\n` +
+                        `    }\n` +
+                        `  }]\n` +
+                        `}`,
+                        false
+                    );
+                }
+            } catch (error) {
+                setStatus(2, '✗ FAIL');
+                testResults.test2 = { success: false, error: error.message };
+                showResult(2, `✗ Test failed\n\nError: ${error.message}`, false);
+            }
+        }
+
+        async function runTest3() {
+            setStatus(3, 'Running...');
+            const config = getConfig();
+            const startTime = Date.now();
+
+            // Create a simple test image (red square)
+            const canvas = document.createElement('canvas');
+            canvas.width = 100;
+            canvas.height = 100;
+            const ctx = canvas.getContext('2d');
+            ctx.fillStyle = 'red';
+            ctx.fillRect(0, 0, 100, 100);
+            ctx.fillStyle = 'white';
+            ctx.font = '30px Arial';
+            ctx.fillText('TEST', 20, 60);
+            const testImage = canvas.toDataURL('image/png');
+
+            try {
+                const response = await fetch(config.endpoint, {
+                    method: 'POST',
+                    headers: {
+                        'Content-Type': 'application/json',
+                        ...(config.apiKey && { 'Authorization': `Bearer ${config.apiKey}` })
+                    },
+                    body: JSON.stringify({
+                        model: config.model,
+                        messages: [
+                            {
+                                role: 'user',
+                                content: [
+                                    { type: 'text', text: 'What color is this image? What text do you see?' },
+                                    { type: 'image_url', image_url: { url: testImage } }
+                                ]
+                            }
+                        ]
+                    })
+                });
+
+                const duration = Date.now() - startTime;
+                const data = await response.json();
+
+                const responseText = data.choices?.[0]?.message?.content || '';
+                const mentionsRed = responseText.toLowerCase().includes('red');
+                const mentionsText = responseText.toLowerCase().includes('test');
+
+                if (mentionsRed || mentionsText) {
+                    setStatus(3, '✓ PASS');
+                    testResults.test3 = { success: true, duration, data };
+
+                    const img = document.createElement('img');
+                    img.src = testImage;
+                    img.className = 'screenshot-preview';
+
+                    const resultDiv = document.getElementById('result3');
+                    resultDiv.innerHTML = `✓ Vision is supported!\n\n` +
+                        `Response Time: ${duration}ms\n` +
+                        `Model Response: ${responseText}\n\n` +
+                        `Analysis:\n` +
+                        `  Detected Red: ${mentionsRed ? '✓' : '✗'}\n` +
+                        `  Detected Text: ${mentionsText ? '✓' : '✗'}\n\n` +
+                        `Test Image:\n`;
+                    resultDiv.appendChild(img);
+                    resultDiv.style.display = 'block';
+                    resultDiv.className = 'result success';
+                } else {
+                    setStatus(3, '✗ FAIL');
+                    testResults.test3 = { success: false, data, responseText };
+                    showResult(3,
+                        `✗ Vision not working correctly\n\n` +
+                        `The model did not correctly describe the image.\n` +
+                        `Expected: Mention of "red" color and "TEST" text\n` +
+                        `Got: ${responseText}\n\n` +
+                        `Full Response:\n${JSON.stringify(data, null, 2)}`,
+                        false
+                    );
+                }
+            } catch (error) {
+                setStatus(3, '✗ FAIL');
+                testResults.test3 = { success: false, error: error.message };
+                showResult(3, `✗ Test failed\n\nError: ${error.message}`, false);
+            }
+        }
+
+        async function runTest4() {
+            setStatus(4, 'Running...');
+            const config = getConfig();
+            const startTime = Date.now();
+
+            // Create a test image with a button
+            const canvas = document.createElement('canvas');
+            canvas.width = 400;
+            canvas.height = 300;
+            const ctx = canvas.getContext('2d');
+
+            // Background
+            ctx.fillStyle = '#f0f0f0';
+            ctx.fillRect(0, 0, 400, 300);
+
+            // Draw a button
+            ctx.fillStyle = '#4a9eff';
+            ctx.fillRect(150, 120, 100, 40);
+            ctx.fillStyle = 'white';
+            ctx.font = '16px Arial';
+            ctx.fillText('Click Me', 165, 145);
+
+            const testImage = canvas.toDataURL('image/png');
+
+            const tools = [{
+                type: "function",
+                function: {
+                    name: "click",
+                    description: "Click at specific coordinates on the page",
+                    parameters: {
+                        type: "object",
+                        properties: {
+                            x: { type: "number", description: "X coordinate" },
+                            y: { type: "number", description: "Y coordinate" }
+                        },
+                        required: ["x", "y"]
+                    }
+                }
+            }];
+
+            try {
+                const response = await fetch(config.endpoint, {
+                    method: 'POST',
+                    headers: {
+                        'Content-Type': 'application/json',
+                        ...(config.apiKey && { 'Authorization': `Bearer ${config.apiKey}` })
+                    },
+                    body: JSON.stringify({
+                        model: config.model,
+                        messages: [
+                            {
+                                role: 'user',
+                                content: [
+                                    {
+                                        type: 'text',
+                                        text: 'This is a screenshot of a webpage. Please click on the blue button that says "Click Me". The image is 400x300 pixels.'
+                                    },
+                                    { type: 'image_url', image_url: { url: testImage } }
+                                ]
+                            }
+                        ],
+                        tools: tools,
+                        tool_choice: 'auto'
+                    })
+                });
+
+                const duration = Date.now() - startTime;
+                const data = await response.json();
+
+                const hasToolCalls = data.choices?.[0]?.message?.tool_calls?.length > 0;
+
+                if (hasToolCalls) {
+                    const toolCall = data.choices[0].message.tool_calls[0];
+                    const args = JSON.parse(toolCall.function?.arguments || '{}');
+
+                    // Check if coordinates are reasonable (button is at ~150-250, 120-160)
+                    const xReasonable = args.x >= 100 && args.x <= 300;
+                    const yReasonable = args.y >= 80 && args.y <= 200;
+                    const coordinatesGood = xReasonable && yReasonable;
+
+                    setStatus(4, coordinatesGood ? '✓ PASS' : '⚠ PARTIAL');
+                    testResults.test4 = { success: coordinatesGood, duration, data, coordinates: args };
+
+                    const img = document.createElement('img');
+                    img.src = testImage;
+                    img.className = 'screenshot-preview';
+
+                    const resultDiv = document.getElementById('result4');
+                    resultDiv.innerHTML =
+                        `${coordinatesGood ? '✓' : '⚠'} Vision + Function Calling ${coordinatesGood ? 'Working!' : 'Partially Working'}\n\n` +
+                        `Response Time: ${duration}ms\n\n` +
+                        `Tool Call:\n` +
+                        `  Function: ${toolCall.function?.name}\n` +
+                        `  X: ${args.x} ${xReasonable ? '✓' : '✗ (Expected: 150-250)'}\n` +
+                        `  Y: ${args.y} ${yReasonable ? '✓' : '✗ (Expected: 120-160)'}\n\n` +
+                        `Button Location: Center ~(200, 140)\n\n` +
+                        `${coordinatesGood ? 'The model can see the button and call the click function with reasonable coordinates!' : 'The model called the function but coordinates seem off.'}\n\n` +
+                        `Test Image:\n`;
+                    resultDiv.appendChild(img);
+                    resultDiv.innerHTML += `\n\nFull Response:\n${JSON.stringify(data, null, 2)}`;
+                    resultDiv.style.display = 'block';
+                    resultDiv.className = 'result ' + (coordinatesGood ? 'success' : 'error');
+                } else {
+                    setStatus(4, '✗ FAIL');
+                    testResults.test4 = { success: false, data };
+                    showResult(4,
+                        `✗ Combined test failed\n\n` +
+                        `The model did not call the click function.\n\n` +
+                        `Response:\n${JSON.stringify(data, null, 2)}`,
+                        false
+                    );
+                }
+            } catch (error) {
+                setStatus(4, '✗ FAIL');
+                testResults.test4 = { success: false, error: error.message };
+                showResult(4, `✗ Test failed\n\nError: ${error.message}`, false);
+            }
+        }
+
+        async function runAllTests() {
+            await runTest1();
+            if (testResults.test1.success) {
+                await new Promise(r => setTimeout(r, 1000));
+                await runTest2();
+                await new Promise(r => setTimeout(r, 1000));
+                await runTest3();
+                await new Promise(r => setTimeout(r, 1000));
+                await runTest4();
+            }
+        }
+
+        function exportResults() {
+            const results = {
+                timestamp: new Date().toISOString(),
+                config: getConfig(),
+                tests: testResults
+            };
+
+            const blob = new Blob([JSON.stringify(results, null, 2)], { type: 'application/json' });
+            const url = URL.createObjectURL(blob);
+            const a = document.createElement('a');
+            a.href = url;
+            a.download = `browser-tools-test-${Date.now()}.json`;
+            a.click();
+        }
+    </script>
+</body>
+</html>

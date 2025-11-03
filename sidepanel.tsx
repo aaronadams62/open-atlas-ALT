@@ -184,8 +184,16 @@ function ChatSidebar() {
   };
 
   const loadSettings = async (forceRefresh = false) => {
+    console.log('⚙️ [Settings] Loading settings...', { forceRefresh });
     chrome.storage.local.get(['atlasSettings'], async (result) => {
+      console.log('⚙️ [Settings] Retrieved from storage:', result);
       if (result.atlasSettings) {
+        console.log('⚙️ [Settings] Settings found:', {
+          provider: result.atlasSettings.provider,
+          localLLMEndpoint: result.atlasSettings.localLLMEndpoint,
+          model: result.atlasSettings.model,
+          hasApiKey: !!result.atlasSettings.apiKey,
+        });
         setSettings(result.atlasSettings);
 
         const settingsHash = JSON.stringify(result.atlasSettings);
@@ -259,10 +267,28 @@ function ChatSidebar() {
   };
 
   const ensureLocalEndpoint = (): string => {
+    console.log('🔍 [Local LLM] Checking endpoint configuration...');
+    console.log('🔍 [Local LLM] Settings object:', settings);
+    console.log('🔍 [Local LLM] localLLMEndpoint value:', settings?.localLLMEndpoint);
+    
     if (!settings?.localLLMEndpoint) {
+      console.error('❌ [Local LLM] Endpoint not configured!');
       throw new Error('Local LLM endpoint not configured. Please add it in Settings.');
     }
-    return settings.localLLMEndpoint;
+    
+    let endpoint = settings.localLLMEndpoint.trim();
+    
+    // Auto-append /v1/chat/completions if the endpoint doesn't include it
+    // This helps users who just enter the base URL (e.g., http://localhost:1234)
+    if (!endpoint.includes('/v1/chat/completions') && !endpoint.includes('/chat/completions')) {
+      console.log('🔧 [Local LLM] Endpoint missing /v1/chat/completions, appending automatically');
+      // Remove trailing slash if present, then append the path
+      endpoint = endpoint.replace(/\/$/, '') + '/v1/chat/completions';
+      console.log('🔧 [Local LLM] Updated endpoint:', endpoint);
+    }
+    
+    console.log('✅ [Local LLM] Final endpoint:', endpoint);
+    return endpoint;
   };
 
   const ensureModel = (): string => {
@@ -1106,11 +1132,18 @@ GUIDELINES:
   };
 
   const streamLocalLLM = async (messages: Message[], signal: AbortSignal) => {
+    console.log('🚀 [Local LLM] streamLocalLLM called');
+    console.log('🚀 [Local LLM] Messages count:', messages.length);
+    
     // Ensure endpoint is configured
     const endpoint = ensureLocalEndpoint();
+    console.log('📡 [Local LLM] Using endpoint:', endpoint);
+    
     const model = settings?.model && settings.model !== 'auto' && settings.model !== 'custom' 
       ? settings.model 
       : undefined; // Let endpoint auto-detect if model not specified
+    
+    console.log('🤖 [Local LLM] Model:', model || 'auto-detect (gpt-3.5-turbo fallback)');
 
     // Add initial assistant message
     const assistantMessage: Message = {
@@ -1136,13 +1169,22 @@ GUIDELINES:
       stream: true,
     };
 
+    console.log('📦 [Local LLM] Request body:', JSON.stringify(requestBody, null, 2));
+
     // Add API key if provided (some local endpoints require it)
     const headers: Record<string, string> = {
       'Content-Type': 'application/json',
     };
     if (settings?.apiKey) {
       headers['Authorization'] = `Bearer ${settings.apiKey}`;
+      console.log('🔑 [Local LLM] API key provided (hidden in headers)');
+    } else {
+      console.log('🔓 [Local LLM] No API key provided');
     }
+
+    console.log('🌐 [Local LLM] Making fetch request to:', endpoint);
+    console.log('🌐 [Local LLM] Request method: POST');
+    console.log('🌐 [Local LLM] Request headers:', headers);
 
     const response = await fetch(endpoint, {
       method: 'POST',
@@ -1150,19 +1192,29 @@ GUIDELINES:
       body: JSON.stringify(requestBody),
       signal,
     });
+    
+    console.log('📥 [Local LLM] Response received');
+    console.log('📥 [Local LLM] Response status:', response.status);
+    console.log('📥 [Local LLM] Response ok:', response.ok);
 
     if (!response.ok) {
+      console.error('❌ [Local LLM] Request failed with status:', response.status);
       let errorMessage = `Local LLM request failed with status ${response.status}`;
       try {
         const error = await response.json();
+        console.error('❌ [Local LLM] Error response:', error);
         errorMessage = error.error?.message || error.message || errorMessage;
       } catch (e) {
         // If response isn't JSON, try to get text
+        console.error('❌ [Local LLM] Failed to parse error as JSON, trying text:', e);
         const text = await response.text();
+        console.error('❌ [Local LLM] Error text:', text);
         if (text) errorMessage = text;
       }
       throw new Error(errorMessage);
     }
+    
+    console.log('✅ [Local LLM] Request successful, starting to stream...');
 
     // Parse Server-Sent Events (SSE) stream
     const reader = response.body!.getReader();
@@ -1207,7 +1259,7 @@ GUIDELINES:
             }
           } catch (e) {
             // Skip invalid JSON
-            console.warn('Failed to parse SSE data:', jsonStr);
+            console.warn('⚠️ [Local LLM] Failed to parse SSE data:', jsonStr, e);
           }
         }
       }
@@ -1434,6 +1486,12 @@ GUIDELINES:
         }
       } else if (settings.provider === 'local') {
         // Use local LLM
+        console.log('🎯 [Chat] Routing to local LLM');
+        console.log('🎯 [Chat] Current settings:', {
+          provider: settings.provider,
+          localLLMEndpoint: settings.localLLMEndpoint,
+          model: settings.model,
+        });
         await streamLocalLLM(newMessages, abortControllerRef.current.signal);
       } else {
         // Default to Google
