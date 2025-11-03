@@ -8,6 +8,10 @@ const PROVIDER_MODELS = {
     { id: 'gemini-2.5-flash', name: 'Gemini 2.5 Flash', description: 'Fast and efficient' },
     { id: 'gemini-2.5-flash-lite', name: 'Gemini 2.5 Flash Lite', description: 'Optimized for speed' },
   ],
+  local: [
+    { id: 'auto', name: 'Auto-detect', description: 'Use model from endpoint' },
+    { id: 'custom', name: 'Custom Model', description: 'Specify model name manually' },
+  ],
 };
 
 function SettingsPage() {
@@ -17,6 +21,7 @@ function SettingsPage() {
     model: 'gemini-2.5-pro',
     toolMode: 'tool-router',
     composioApiKey: '',
+    localLLMEndpoint: 'http://localhost:1234/v1/chat/completions',
   });
   const [saved, setSaved] = useState(false);
   const [showApiKey, setShowApiKey] = useState(false);
@@ -55,25 +60,78 @@ function SettingsPage() {
       <div className="settings-content">
         <div className="setting-group">
           <label>AI Provider</label>
-          <div className="provider-info">
-            <p>Google Gemini</p>
-          </div>
-        </div>
-
-        <div className="setting-group">
-          <label>Model</label>
           <select
-            value={settings.model}
-            onChange={(e) => setSettings({ ...settings, model: e.target.value })}
+            value={settings.provider}
+            onChange={(e) => {
+              const newProvider = e.target.value as 'google' | 'local';
+              setSettings({ 
+                ...settings, 
+                provider: newProvider,
+                // Set default model based on provider
+                model: newProvider === 'google' ? 'gemini-2.5-pro' : 'auto',
+              });
+            }}
             className="model-select"
           >
-            {PROVIDER_MODELS[settings.provider].map((model) => (
-              <option key={model.id} value={model.id}>
-                {model.name} - {model.description}
-              </option>
-            ))}
+            <option value="google">Google Gemini</option>
+            <option value="local">Local LLM (Ollama, LM Studio, etc.)</option>
           </select>
         </div>
+
+        {settings.provider === 'local' && (
+          <div className="setting-group">
+            <label>Local LLM Endpoint</label>
+            <input
+              type="text"
+              value={settings.localLLMEndpoint || ''}
+              onChange={(e) => setSettings({ ...settings, localLLMEndpoint: e.target.value })}
+              placeholder="http://localhost:1234/v1/chat/completions"
+              className="api-key-input"
+            />
+            <p className="help-text">
+              OpenAI-compatible API endpoint. Examples:
+              <br />
+              • LM Studio: <code>http://localhost:1234/v1/chat/completions</code>
+              <br />
+              • Ollama: <code>http://localhost:11434/v1/chat/completions</code>
+              <br />
+              • vLLM: <code>http://localhost:8000/v1/chat/completions</code>
+            </p>
+          </div>
+        )}
+
+        {settings.provider === 'local' && (
+          <div className="setting-group">
+            <label>Model Name (Optional)</label>
+            <input
+              type="text"
+              value={settings.model === 'auto' || settings.model === 'custom' ? '' : settings.model}
+              onChange={(e) => setSettings({ ...settings, model: e.target.value || 'auto' })}
+              placeholder="Leave empty for auto-detect"
+              className="api-key-input"
+            />
+            <p className="help-text">
+              Optional: Specify model name if your endpoint requires it. Leave empty to auto-detect from endpoint.
+            </p>
+          </div>
+        )}
+
+        {settings.provider === 'google' && (
+          <div className="setting-group">
+            <label>Model</label>
+            <select
+              value={settings.model}
+              onChange={(e) => setSettings({ ...settings, model: e.target.value })}
+              className="model-select"
+            >
+              {PROVIDER_MODELS[settings.provider].map((model) => (
+                <option key={model.id} value={model.id}>
+                  {model.name} - {model.description}
+                </option>
+              ))}
+            </select>
+          </div>
+        )}
 
         <div className="setting-group">
           <label>Composio API Key</label>
@@ -101,36 +159,38 @@ function SettingsPage() {
           </p>
         </div>
 
-        <div className="setting-group">
-          <label>Google API Key</label>
-          <div className="api-key-input-wrapper">
-            <input
-              type={showApiKey ? 'text' : 'password'}
-              value={settings.apiKey}
-              onChange={(e) => setSettings({ ...settings, apiKey: e.target.value })}
-              placeholder="Enter your Google API key"
-              className="api-key-input"
-            />
-            <button
-              type="button"
-              className="toggle-visibility"
-              onClick={() => setShowApiKey(!showApiKey)}
-            >
-              {showApiKey ? '👁️' : '👁️‍🗨️'}
-            </button>
+        {settings.provider === 'google' && (
+          <div className="setting-group">
+            <label>Google API Key</label>
+            <div className="api-key-input-wrapper">
+              <input
+                type={showApiKey ? 'text' : 'password'}
+                value={settings.apiKey}
+                onChange={(e) => setSettings({ ...settings, apiKey: e.target.value })}
+                placeholder="Enter your Google API key"
+                className="api-key-input"
+              />
+              <button
+                type="button"
+                className="toggle-visibility"
+                onClick={() => setShowApiKey(!showApiKey)}
+              >
+                {showApiKey ? '👁️' : '👁️‍🗨️'}
+              </button>
+            </div>
+            <p className="help-text">
+              Get your API key from:{' '}
+              <a href="https://aistudio.google.com/app/apikey" target="_blank" rel="noopener noreferrer">
+                Google AI Studio
+              </a>
+            </p>
           </div>
-          <p className="help-text">
-            Get your API key from:{' '}
-            <a href="https://aistudio.google.com/app/apikey" target="_blank" rel="noopener noreferrer">
-              Google AI Studio
-            </a>
-          </p>
-        </div>
+        )}
 
         <button
           className={`save-button ${saved ? 'saved' : ''}`}
           onClick={handleSave}
-          disabled={!settings.apiKey}
+          disabled={settings.provider === 'google' ? !settings.apiKey : !settings.localLLMEndpoint}
         >
           {saved ? '✓ Saved!' : 'Save Settings'}
         </button>

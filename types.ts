@@ -4,11 +4,12 @@ import { z } from 'zod';
 export type ToolMode = 'tool-router';
 
 export interface Settings {
-  provider: 'google';
+  provider: 'google' | 'local';
   apiKey: string;
   model: string;
   toolMode?: ToolMode;
   composioApiKey?: string;
+  localLLMEndpoint?: string; // URL for local LLM endpoint (e.g., http://localhost:1234/v1/chat/completions)
 }
 
 export interface ComposioSession {

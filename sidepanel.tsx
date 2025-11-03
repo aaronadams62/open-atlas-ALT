@@ -251,17 +251,26 @@ function ChatSidebar() {
   };
 
   const ensureApiKey = (): string => {
-    if (!settings?.apiKey) {
+    if (!settings?.apiKey && settings?.provider === 'google') {
       throw new Error('Google API key not configured. Please add it in Settings.');
     }
-    return settings.apiKey;
+    // For local LLM, API key is optional
+    return settings?.apiKey || '';
+  };
+
+  const ensureLocalEndpoint = (): string => {
+    if (!settings?.localLLMEndpoint) {
+      throw new Error('Local LLM endpoint not configured. Please add it in Settings.');
+    }
+    return settings.localLLMEndpoint;
   };
 
   const ensureModel = (): string => {
-    if (!settings?.model) {
+    if (!settings?.model && settings?.provider !== 'local') {
       throw new Error('AI model not configured. Please select a model in Settings.');
     }
-    return settings.model;
+    // For local LLM, model is optional (can be auto-detected)
+    return settings?.model || 'auto';
   };
 
   const toggleBrowserTools = async () => {
@@ -272,6 +281,18 @@ function ChatSidebar() {
       if (!settings) {
         alert('⚠️ Please configure your settings first.');
         openSettings();
+        return;
+      }
+
+      if (settings.provider === 'local') {
+        const confirmed = window.confirm(
+          '🌐 Browser Tools requires Google Gemini API\n\n' +
+          'Browser Tools uses Gemini 2.5 Computer Use for browser automation, which is only available with Google API.\n\n' +
+          'Local LLMs cannot be used for Browser Tools. Would you like to switch to Google provider?'
+        );
+        if (confirmed) {
+          openSettings();
+        }
         return;
       }
 
@@ -1084,6 +1105,115 @@ GUIDELINES:
     }
   };
 
+  const streamLocalLLM = async (messages: Message[], signal: AbortSignal) => {
+    // Ensure endpoint is configured
+    const endpoint = ensureLocalEndpoint();
+    const model = settings?.model && settings.model !== 'auto' && settings.model !== 'custom' 
+      ? settings.model 
+      : undefined; // Let endpoint auto-detect if model not specified
+
+    // Add initial assistant message
+    const assistantMessage: Message = {
+      id: (Date.now() + 1).toString(),
+      role: 'assistant',
+      content: '',
+    };
+    setMessages(prev => [...prev, assistantMessage]);
+
+    if (!messages || messages.length === 0) {
+      throw new Error('No messages provided to stream');
+    }
+
+    // Convert messages to OpenAI format
+    const openAIMessages = messages.map(m => ({
+      role: m.role === 'assistant' ? 'assistant' : 'user',
+      content: m.content || '',
+    }));
+
+    const requestBody: any = {
+      model: model || 'gpt-3.5-turbo', // Fallback model name if not specified
+      messages: openAIMessages,
+      stream: true,
+    };
+
+    // Add API key if provided (some local endpoints require it)
+    const headers: Record<string, string> = {
+      'Content-Type': 'application/json',
+    };
+    if (settings?.apiKey) {
+      headers['Authorization'] = `Bearer ${settings.apiKey}`;
+    }
+
+    const response = await fetch(endpoint, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify(requestBody),
+      signal,
+    });
+
+    if (!response.ok) {
+      let errorMessage = `Local LLM request failed with status ${response.status}`;
+      try {
+        const error = await response.json();
+        errorMessage = error.error?.message || error.message || errorMessage;
+      } catch (e) {
+        // If response isn't JSON, try to get text
+        const text = await response.text();
+        if (text) errorMessage = text;
+      }
+      throw new Error(errorMessage);
+    }
+
+    // Parse Server-Sent Events (SSE) stream
+    const reader = response.body!.getReader();
+    const decoder = new TextDecoder();
+    let buffer = '';
+
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+
+      const chunk = decoder.decode(value, { stream: true });
+      buffer += chunk;
+
+      // Process complete lines
+      const lines = buffer.split('\n');
+      buffer = lines.pop() || '';
+
+      for (const line of lines) {
+        if (!line.trim()) continue;
+
+        // SSE format: "data: {...json...}"
+        if (line.startsWith('data: ')) {
+          const jsonStr = line.slice(6); // Remove "data: " prefix
+          
+          // Skip "[DONE]" marker
+          if (jsonStr.trim() === '[DONE]') continue;
+
+          try {
+            const data = JSON.parse(jsonStr);
+            const delta = data.choices?.[0]?.delta;
+            const content = delta?.content;
+
+            if (content) {
+              setMessages(prev => {
+                const updated = [...prev];
+                const lastMsg = updated[updated.length - 1];
+                if (lastMsg && lastMsg.role === 'assistant') {
+                  lastMsg.content += content;
+                }
+                return updated;
+              });
+            }
+          } catch (e) {
+            // Skip invalid JSON
+            console.warn('Failed to parse SSE data:', jsonStr);
+          }
+        }
+      }
+    }
+  };
+
   const streamGoogle = async (messages: Message[], signal: AbortSignal) => {
     // Ensure API credentials are available
     const apiKey = ensureApiKey();
@@ -1237,7 +1367,7 @@ GUIDELINES:
         }
 
         await streamWithGeminiComputerUse(newMessages);
-      } else if (settings.composioApiKey) {
+      } else if (settings.composioApiKey && settings.provider === 'google') {
         if (isComposioSessionExpired()) {
           console.warn('Composio session expired, reinitializing...');
           await loadSettings(true);
@@ -1302,7 +1432,11 @@ GUIDELINES:
             await streamGoogle(newMessages, abortControllerRef.current.signal);
           }
         }
+      } else if (settings.provider === 'local') {
+        // Use local LLM
+        await streamLocalLLM(newMessages, abortControllerRef.current.signal);
       } else {
+        // Default to Google
         await streamGoogle(newMessages, abortControllerRef.current.signal);
       }
       
@@ -1388,8 +1522,8 @@ GUIDELINES:
           <h1>Atlas</h1>
           <p>
             {(settings?.provider
-              ? settings.provider.charAt(0).toUpperCase() + settings.provider.slice(1)
-              : 'Unknown')} · {browserToolsEnabled ? 'gemini-2.5-computer-use-preview-10-2025' : (settings?.model || 'No model')}
+              ? settings.provider === 'local' ? 'Local LLM' : settings.provider.charAt(0).toUpperCase() + settings.provider.slice(1)
+              : 'Unknown')} · {browserToolsEnabled ? 'gemini-2.5-computer-use-preview-10-2025' : (settings?.model === 'auto' ? 'auto-detect' : settings?.model || 'No model')}
           </p>
         </div>
         <div style={{ display: 'flex', gap: '8px', alignItems: 'center' }}>
