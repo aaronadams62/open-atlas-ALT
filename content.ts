@@ -637,6 +637,161 @@ function executePageAction(
   }
 }
 
+// ============================================================================
+// HUMAN-IN-LOOP WATCH MODE (Phase 3 Task 13)
+// ============================================================================
+
+let watchModeActive = false;
+let watchModeClickHandler: ((event: MouseEvent) => void) | null = null;
+
+/**
+ * Enable click watch mode - captures the next user click and reports details
+ * Used when automation fails and we need human demonstration
+ */
+function enableClickWatchMode() {
+  if (watchModeActive) {
+    console.log('[Atlas Watch Mode] Already active');
+    return;
+  }
+
+  console.log('[Atlas Watch Mode] ENABLED - Click anywhere to demonstrate');
+
+  // Add visual indicator that watch mode is active
+  const watchIndicator = document.createElement('div');
+  watchIndicator.id = 'atlas-watch-mode-indicator';
+  watchIndicator.style.cssText = `
+    position: fixed;
+    top: 20px;
+    right: 20px;
+    background: linear-gradient(135deg, #007AFF, #00C6FF);
+    color: white;
+    padding: 15px 20px;
+    border-radius: 12px;
+    font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+    font-size: 14px;
+    font-weight: 600;
+    box-shadow: 0 4px 20px rgba(0, 122, 255, 0.4);
+    z-index: 999999;
+    cursor: pointer;
+    animation: atlasWatchModePulse 2s infinite;
+    pointer-events: none;
+  `;
+  watchIndicator.innerHTML = `
+    <div style="display: flex; align-items: center; gap: 10px;">
+      <div style="width: 12px; height: 12px; background: #4CAF50; border-radius: 50%; animation: atlasWatchModeBlink 1s infinite;"></div>
+      <div>
+        <div style="font-size: 12px; opacity: 0.9;">Atlas Browser Tools</div>
+        <div style="font-size: 16px;">👆 Click to demonstrate</div>
+      </div>
+    </div>
+  `;
+
+  // Add animations
+  if (!document.getElementById('atlas-watch-mode-animation')) {
+    const style = document.createElement('style');
+    style.id = 'atlas-watch-mode-animation';
+    style.textContent = `
+      @keyframes atlasWatchModePulse {
+        0%, 100% { transform: scale(1); }
+        50% { transform: scale(1.05); }
+      }
+      @keyframes atlasWatchModeBlink {
+        0%, 100% { opacity: 1; }
+        50% { opacity: 0.3; }
+      }
+    `;
+    document.head.appendChild(style);
+  }
+
+  document.body.appendChild(watchIndicator);
+
+  watchModeActive = true;
+
+  // Create click handler
+  watchModeClickHandler = (event: MouseEvent) => {
+    event.preventDefault();
+    event.stopPropagation();
+
+    const clickX = event.clientX;
+    const clickY = event.clientY;
+    const target = event.target as HTMLElement;
+
+    // Get element details
+    const elementTag = target.tagName.toLowerCase();
+    const elementId = target.id || '';
+    const elementClass = target.className || '';
+    const elementText = target.textContent?.trim().substring(0, 50) || '';
+    const elementType = target.getAttribute('type') || '';
+    const elementRole = target.getAttribute('role') || '';
+
+    // Create detailed click info
+    const clickInfo = {
+      success: true,
+      coordinates: { x: clickX, y: clickY },
+      element: {
+        tag: elementTag,
+        id: elementId,
+        class: elementClass,
+        text: elementText,
+        type: elementType,
+        role: elementRole
+      },
+      message: `Human demonstrated click at (${clickX}, ${clickY}) on ${elementTag.toUpperCase()} element`
+    };
+
+    console.log('[Atlas Watch Mode] Click captured:', clickInfo);
+
+    // Show visual feedback
+    highlightElement(target, { x: clickX, y: clickY });
+
+    // Clean up watch mode
+    disableClickWatchMode();
+
+    // Send click info to background script
+    chrome.runtime.sendMessage({
+      type: 'WATCH_MODE_CLICK_CAPTURED',
+      data: clickInfo
+    });
+
+    // Remove the indicator
+    watchIndicator.remove();
+  };
+
+  // Add click listener with capture phase to intercept all clicks
+  document.addEventListener('click', watchModeClickHandler, true);
+
+  return {
+    success: true,
+    message: 'Watch mode enabled'
+  };
+}
+
+/**
+ * Disable click watch mode
+ */
+function disableClickWatchMode() {
+  if (!watchModeActive) {
+    return { success: true, message: 'Watch mode was not active' };
+  }
+
+  console.log('[Atlas Watch Mode] DISABLED');
+
+  if (watchModeClickHandler) {
+    document.removeEventListener('click', watchModeClickHandler, true);
+    watchModeClickHandler = null;
+  }
+
+  watchModeActive = false;
+
+  // Remove indicator if it exists
+  const indicator = document.getElementById('atlas-watch-mode-indicator');
+  if (indicator) {
+    indicator.remove();
+  }
+
+  return { success: true, message: 'Watch mode disabled' };
+}
+
 // Listen for messages from background script or sidebar
 chrome.runtime.onMessage.addListener((request, _sender, sendResponse) => {
   if (request.type === 'PING') {
@@ -678,6 +833,18 @@ chrome.runtime.onMessage.addListener((request, _sender, sendResponse) => {
   if (request.type === 'GET_SELECTED_TEXT') {
     const selectedText = window.getSelection()?.toString() || '';
     sendResponse({ text: selectedText });
+    return true;
+  }
+
+  if (request.type === 'ENABLE_WATCH_MODE') {
+    const result = enableClickWatchMode();
+    sendResponse(result);
+    return true;
+  }
+
+  if (request.type === 'DISABLE_WATCH_MODE') {
+    const result = disableClickWatchMode();
+    sendResponse(result);
     return true;
   }
 });

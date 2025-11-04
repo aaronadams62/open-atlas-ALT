@@ -34,6 +34,28 @@ export interface Message {
   role: 'user' | 'assistant';
   content: string;
   toolCalls?: GeminiFunctionCall[];
+  images?: string[]; // Array of base64 data URLs for screenshots
+  actions?: BrowserAction[]; // Detailed action tracking for browser tools
+  expanded?: boolean; // UI state for screenshot expand/collapse
+}
+
+/**
+ * Browser action tracking for transparency and debugging
+ */
+export interface BrowserAction {
+  name: string;
+  params: Record<string, unknown>;
+  result: {
+    success: boolean;
+    message?: string;
+    error?: string;
+    data?: any;
+  };
+  timestamp: number;
+  duration?: number;
+  screenshotBefore?: string;
+  screenshotAfter?: string;
+  retryCount?: number;
 }
 
 export interface PageContext {
@@ -136,6 +158,45 @@ export interface BrowserActionParams {
 export interface GeminiFunctionCall {
   name: string;
   args?: Record<string, unknown>;
+}
+
+/**
+ * OpenAI-style tool call (for local LLM browser tools)
+ */
+export interface OpenAIToolCall {
+  id: string;
+  type: 'function';
+  function: {
+    name: string;
+    arguments: string; // JSON string
+  };
+}
+
+/**
+ * OpenAI function definition for browser tools
+ */
+export interface OpenAIFunctionDefinition {
+  type: 'function';
+  function: {
+    name: string;
+    description: string;
+    parameters: {
+      type: 'object';
+      properties: Record<string, any>;
+      required?: string[];
+    };
+  };
+}
+
+/**
+ * Context usage tracking for token management
+ */
+export interface ContextUsage {
+  estimatedTokens: number;
+  maxTokens: number;
+  percentage: number;
+  textTokens: number;
+  imageTokens: number;
 }
 
 /**

@@ -63,7 +63,8 @@ function SettingsPage() {
     setTestResults(null);
 
     const results = {
-      test1: { name: 'Endpoint Reachability', status: 'running', details: null },
+      test0: { name: 'Viewport & Screenshot Validation', status: 'running', details: null },
+      test1: { name: 'Endpoint Reachability', status: 'pending', details: null },
       test2: { name: 'Function Calling Support', status: 'pending', details: null },
       test3: { name: 'Vision Support', status: 'pending', details: null },
       test4: { name: 'Vision + Function Calling', status: 'pending', details: null },
@@ -72,7 +73,20 @@ function SettingsPage() {
     setTestResults({ ...results });
 
     try {
+      // Test 0: Viewport & Screenshot Validation
+      const test0Result = await testViewportAndScreenshot();
+      results.test0 = test0Result;
+      setTestResults({ ...results });
+
+      if (!test0Result.success) {
+        setIsTesting(false);
+        return;
+      }
+
       // Test 1: Endpoint Reachability
+      await new Promise(r => setTimeout(r, 500));
+      results.test1.status = 'running';
+      setTestResults({ ...results });
       const test1Result = await testEndpointReachability();
       results.test1 = test1Result;
       setTestResults({ ...results });
@@ -98,11 +112,11 @@ function SettingsPage() {
       results.test3 = test3Result;
       setTestResults({ ...results });
 
-      // Test 4: Combined
+      // Test 4: Combined (pass viewport info from Test 0)
       await new Promise(r => setTimeout(r, 500));
       results.test4.status = 'running';
       setTestResults({ ...results });
-      const test4Result = await testVisionWithFunctionCalling();
+      const test4Result = await testVisionWithFunctionCalling(test0Result.viewportInfo);
       results.test4 = test4Result;
       setTestResults({ ...results });
 
@@ -124,9 +138,160 @@ function SettingsPage() {
     }
   };
 
+  const testViewportAndScreenshot = async () => {
+    const startTime = Date.now();
+
+    try {
+      // Find any valid webpage tab (not chrome:// or extension pages)
+      const allTabs = await chrome.tabs.query({ currentWindow: true });
+      const validTab = allTabs.find(t =>
+        t.url &&
+        !t.url.startsWith('chrome://') &&
+        !t.url.startsWith('chrome-extension://') &&
+        !t.url.startsWith('about:') &&
+        t.id !== undefined
+      );
+
+      if (!validTab || !validTab.id) {
+        throw new Error('No valid webpage tab found. Please open a regular webpage (e.g., google.com, reddit.com) in another tab and try again.');
+      }
+
+      const tab = validTab;
+
+      // Try to ping content script, inject if needed
+      let contentScriptReady = false;
+      try {
+        await new Promise<void>((resolve, reject) => {
+          chrome.tabs.sendMessage(tab.id!, { type: 'PING' }, (response) => {
+            if (chrome.runtime.lastError) {
+              reject(new Error('Content script not ready'));
+            } else {
+              resolve();
+            }
+          });
+        });
+        contentScriptReady = true;
+      } catch {
+        // Content script not loaded, try to inject it
+        try {
+          await chrome.scripting.executeScript({
+            target: { tabId: tab.id },
+            files: ['content.js']
+          });
+          // Wait for content script to initialize
+          await new Promise(resolve => setTimeout(resolve, 500));
+          contentScriptReady = true;
+        } catch (injectError: any) {
+          throw new Error(`Failed to inject content script: ${injectError.message}`);
+        }
+      }
+
+      if (!contentScriptReady) {
+        throw new Error('Content script is not ready');
+      }
+
+      // Get viewport dimensions from page context
+      const pageContext = await new Promise<any>((resolve, reject) => {
+        chrome.tabs.sendMessage(tab.id!, { type: 'GET_PAGE_CONTEXT' }, (response) => {
+          if (chrome.runtime.lastError) {
+            reject(new Error(chrome.runtime.lastError.message));
+          } else if (!response) {
+            reject(new Error('No response from content script'));
+          } else {
+            resolve(response);
+          }
+        });
+      });
+
+      const viewport = pageContext.viewport;
+
+      // Capture screenshot
+      const screenshotDataUrl = await chrome.tabs.captureVisibleTab({ format: 'png' });
+
+      // Extract screenshot dimensions
+      const screenshotDimensions = await new Promise<{width: number, height: number}>((resolve, reject) => {
+        const img = new Image();
+        img.onload = () => resolve({ width: img.width, height: img.height });
+        img.onerror = () => reject(new Error('Failed to load screenshot'));
+        img.src = screenshotDataUrl;
+      });
+
+      // Get monitor dimensions
+      const monitorWidth = window.screen.width;
+      const monitorHeight = window.screen.height;
+
+      // Calculate sidebar width (approximate)
+      const sidebarWidth = monitorWidth - viewport.width;
+
+      // Validate dimensions match (accounting for device pixel ratio)
+      // Screenshot is captured at native resolution (viewport × DPI)
+      const expectedScreenshotWidth = viewport.width * viewport.devicePixelRatio;
+      const expectedScreenshotHeight = viewport.height * viewport.devicePixelRatio;
+
+      const widthMatch = Math.abs(screenshotDimensions.width - expectedScreenshotWidth) <= 2;
+      const heightMatch = Math.abs(screenshotDimensions.height - expectedScreenshotHeight) <= 2;
+      const dimensionsMatch = widthMatch && heightMatch;
+
+      const duration = Date.now() - startTime;
+
+      if (dimensionsMatch) {
+        return {
+          name: 'Viewport & Screenshot Validation',
+          status: 'pass',
+          success: true,
+          duration,
+          viewportInfo: viewport,
+          screenshotDimensions,
+          monitorDimensions: { width: monitorWidth, height: monitorHeight },
+          sidebarWidth,
+          details: `✓ Viewport and screenshot dimensions match!\n\n` +
+            `Monitor: ${monitorWidth}x${monitorHeight}\n` +
+            `Sidebar Width: ~${sidebarWidth}px\n` +
+            `Viewport (CSS pixels): ${viewport.width}x${viewport.height}\n` +
+            `Device Pixel Ratio: ${viewport.devicePixelRatio}x\n` +
+            `Expected Screenshot: ${expectedScreenshotWidth}x${expectedScreenshotHeight}\n` +
+            `Actual Screenshot: ${screenshotDimensions.width}x${screenshotDimensions.height}\n` +
+            `Scroll Position: ${viewport.scrollX}, ${viewport.scrollY}\n\n` +
+            `✓ DPI-aware validation passed in ${duration}ms`
+        };
+      } else {
+        return {
+          name: 'Viewport & Screenshot Validation',
+          status: 'fail',
+          success: false,
+          duration,
+          viewportInfo: viewport,
+          screenshotDimensions,
+          details: `✗ Dimension mismatch detected!\n\n` +
+            `Viewport (reported): ${viewport.width}x${viewport.height}\n` +
+            `Screenshot (actual): ${screenshotDimensions.width}x${screenshotDimensions.height}\n` +
+            `Width Match: ${widthMatch ? '✓' : '✗'}\n` +
+            `Height Match: ${heightMatch ? '✓' : '✗'}\n\n` +
+            `This may cause coordinate issues with browser automation.`
+        };
+      }
+    } catch (error: any) {
+      return {
+        name: 'Viewport & Screenshot Validation',
+        status: 'fail',
+        success: false,
+        details: `✗ Failed to validate viewport\n\nError: ${error.message}\n\n` +
+          `Troubleshooting:\n` +
+          `- Ensure you're on a regular webpage (not chrome:// or extension pages)\n` +
+          `- Try refreshing the page\n` +
+          `- Check browser console for errors`,
+        error: error.message
+      };
+    }
+  };
+
   const testEndpointReachability = async () => {
     const startTime = Date.now();
     try {
+      // 7-minute timeout for test
+      const controller = new AbortController();
+      const timeoutId = setTimeout(() => controller.abort(), 420000); // 7 minutes
+
       const response = await fetch(settings.localLLMEndpoint!, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -134,8 +299,11 @@ function SettingsPage() {
           model: settings.model && settings.model !== 'auto' ? settings.model : undefined,
           messages: [{ role: 'user', content: 'Hello! Please respond with just "OK"' }],
           max_tokens: 10
-        })
+        }),
+        signal: controller.signal
       });
+
+      clearTimeout(timeoutId);
 
       const duration = Date.now() - startTime;
 
@@ -183,6 +351,10 @@ function SettingsPage() {
     }];
 
     try {
+      // 7-minute timeout for test
+      const controller = new AbortController();
+      const timeoutId = setTimeout(() => controller.abort(), 420000); // 7 minutes
+
       const response = await fetch(settings.localLLMEndpoint!, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -191,8 +363,11 @@ function SettingsPage() {
           messages: [{ role: 'user', content: 'Please click at coordinates x=500, y=300' }],
           tools: tools,
           tool_choice: 'auto'
-        })
+        }),
+        signal: controller.signal
       });
+
+      clearTimeout(timeoutId);
 
       const duration = Date.now() - startTime;
       const data = await response.json();
@@ -244,6 +419,10 @@ function SettingsPage() {
     const testImage = canvas.toDataURL('image/png');
 
     try {
+      // 7-minute timeout for test
+      const controller = new AbortController();
+      const timeoutId = setTimeout(() => controller.abort(), 420000); // 7 minutes
+
       const response = await fetch(settings.localLLMEndpoint!, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -258,8 +437,11 @@ function SettingsPage() {
               ]
             }
           ]
-        })
+        }),
+        signal: controller.signal
       });
+
+      clearTimeout(timeoutId);
 
       const duration = Date.now() - startTime;
       const data = await response.json();
@@ -296,40 +478,49 @@ function SettingsPage() {
     }
   };
 
-  const testVisionWithFunctionCalling = async () => {
+  const testVisionWithFunctionCalling = async (viewportInfo: any) => {
     const startTime = Date.now();
-
-    // Create a test image with a button
-    const canvas = document.createElement('canvas');
-    canvas.width = 400;
-    canvas.height = 300;
-    const ctx = canvas.getContext('2d')!;
-    ctx.fillStyle = '#f0f0f0';
-    ctx.fillRect(0, 0, 400, 300);
-    ctx.fillStyle = '#4a9eff';
-    ctx.fillRect(150, 120, 100, 40);
-    ctx.fillStyle = 'white';
-    ctx.font = '16px Arial';
-    ctx.fillText('Click Me', 165, 145);
-    const testImage = canvas.toDataURL('image/png');
-
-    const tools = [{
-      type: "function",
-      function: {
-        name: "click",
-        description: "Click at specific coordinates on the page",
-        parameters: {
-          type: "object",
-          properties: {
-            x: { type: "number", description: "X coordinate" },
-            y: { type: "number", description: "Y coordinate" }
-          },
-          required: ["x", "y"]
-        }
-      }
-    }];
+    let newTab: chrome.tabs.Tab | undefined;
 
     try {
+      // TRUE VISION TEST: Open Atlas sidebar in a tab and test viewport button
+      // Get extension ID dynamically
+      const extensionId = chrome.runtime.id;
+      const sidebarUrl = `chrome-extension://${extensionId}/sidepanel.html`;
+      
+      // Open sidebar in a new tab
+      newTab = await chrome.tabs.create({ url: sidebarUrl, active: true });
+      
+      if (!newTab.id) {
+        throw new Error('Could not create new tab');
+      }
+
+      // Wait for sidebar to load (3 seconds)
+      await new Promise(resolve => setTimeout(resolve, 3000));
+
+      // Capture screenshot of the sidebar
+      const testImage = await chrome.tabs.captureVisibleTab({ format: 'png' });
+
+      const tools = [{
+        type: "function",
+        function: {
+          name: "click",
+          description: "Click at specific coordinates on the page",
+          parameters: {
+            type: "object",
+            properties: {
+              x: { type: "number", description: "X coordinate in pixels" },
+              y: { type: "number", description: "Y coordinate in pixels" }
+            },
+            required: ["x", "y"]
+          }
+        }
+      }];
+
+      // 7-minute timeout for test
+      const controller = new AbortController();
+      const timeoutId = setTimeout(() => controller.abort(), 420000); // 7 minutes
+
       const response = await fetch(settings.localLLMEndpoint!, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -339,33 +530,186 @@ function SettingsPage() {
             {
               role: 'user',
               content: [
-                { type: 'text', text: 'This is a screenshot of a webpage. Please click on the blue button that says "Click Me". The image is 400x300 pixels.' },
+                {
+                  type: 'text',
+                  text: `You are a browser automation assistant. This is a screenshot of the Atlas Chat Sidebar with viewport dimensions ${viewportInfo.width}x${viewportInfo.height} pixels.
+
+TASK: Click on the viewport information button (the 📐 ruler/measurement icon button).
+
+INSTRUCTIONS:
+- Analyze the screenshot carefully
+- Find the 📐 icon button near the top of the sidebar (it's to the left of the browser tools toggle)
+- The button shows viewport dimensions when clicked
+- Call the click function with the exact pixel coordinates of the button's center
+- Use your vision to determine the correct position - no hints about coordinates provided`
+                },
                 { type: 'image_url', image_url: { url: testImage } }
               ]
             }
           ],
           tools: tools,
           tool_choice: 'auto'
-        })
+        }),
+        signal: controller.signal
       });
+
+      clearTimeout(timeoutId);
 
       const duration = Date.now() - startTime;
       const data = await response.json();
+
+      // DEBUG: Log the full response
+      console.log('🔍 [Test 4 Debug] Full LLM Response:', JSON.stringify(data, null, 2));
+
       const hasToolCalls = data.choices?.[0]?.message?.tool_calls?.length > 0;
 
       if (hasToolCalls) {
         const toolCall = data.choices[0].message.tool_calls[0];
-        const args = JSON.parse(toolCall.function?.arguments || '{}');
-        const xReasonable = args.x >= 100 && args.x <= 300;
-        const yReasonable = args.y >= 80 && args.y <= 200;
-        const coordinatesGood = xReasonable && yReasonable;
+
+        // DEBUG: Log the raw tool call
+        console.log('🔍 [Test 4 Debug] Tool Call Object:', JSON.stringify(toolCall, null, 2));
+        console.log('🔍 [Test 4 Debug] Raw Arguments String:', toolCall.function?.arguments);
+
+        let args;
+        try {
+          args = JSON.parse(toolCall.function?.arguments || '{}');
+          console.log('🔍 [Test 4 Debug] Parsed Arguments:', args);
+        } catch (parseError) {
+          console.error('🔍 [Test 4 Debug] JSON Parse Error:', parseError);
+          return {
+            name: 'Vision + Function Calling',
+            status: 'fail',
+            success: false,
+            details: `✗ Failed to parse tool call arguments\n\nRaw arguments: ${toolCall.function?.arguments}\nParse error: ${parseError}`,
+          };
+        }
+
+        // DEBUG: Log coordinate types and values
+        console.log('🔍 [Test 4 Debug] X coordinate:', args.x, 'Type:', typeof args.x, 'IsArray:', Array.isArray(args.x));
+        console.log('🔍 [Test 4 Debug] Y coordinate:', args.y, 'Type:', typeof args.y, 'IsArray:', Array.isArray(args.y));
+        console.log('🔍 [Test 4 Debug] Button Center:', { x: buttonCenterX, y: buttonCenterY });
+
+        // QWEN WORKAROUND: Fix coordinate formatting bug
+        // Qwen models sometimes format coordinates as {"x": [494, 16]} instead of {"x": 494, "y": 16}
+        let qwenWorkaroundApplied = false;
+        if (Array.isArray(args.x) && args.x.length === 2 && args.y === undefined) {
+          console.log('🔧 [Test 4] Qwen workaround applied: Converting x array to separate x,y', args.x);
+          const [newX, newY] = args.x;
+          args.x = newX;
+          args.y = newY;
+          qwenWorkaroundApplied = true;
+        }
+
+        // Ensure coordinates are numbers (handle arrays, strings, numbers)
+        let clickX: number;
+        let clickY: number;
+
+        // Handle X coordinate (could be array, string, or number)
+        if (Array.isArray(args.x)) {
+          clickX = args.x[0]; // Take first element if array
+          console.log('🔍 [Test 4 Debug] X was array, using first element:', clickX);
+        } else if (typeof args.x === 'string') {
+          clickX = parseFloat(args.x.replace(/,/g, ''));
+        } else {
+          clickX = args.x;
+        }
+
+        // Handle Y coordinate (could be array, string, or number)
+        if (Array.isArray(args.y)) {
+          clickY = args.y[0]; // Take first element if array
+          console.log('🔍 [Test 4 Debug] Y was array, using first element:', clickY);
+        } else if (typeof args.y === 'string') {
+          clickY = parseFloat(args.y.replace(/,/g, ''));
+        } else {
+          clickY = args.y;
+        }
+
+        console.log('🔍 [Test 4 Debug] Cleaned coordinates:', { x: clickX, y: clickY });
+
+        // TRUE VALIDATION: Find actual button bounds on sidebar
+        // Inject script to find the viewport information button (📐 icon)
+        const buttonBounds = await chrome.scripting.executeScript({
+          target: { tabId: newTab.id },
+          func: () => {
+            // Find the viewport information button (should have the 📐 emoji or ruler icon)
+            const buttons = Array.from(document.querySelectorAll('button'));
+            const viewportButton = buttons.find(btn => 
+              btn.textContent?.includes('📐') ||
+              btn.getAttribute('title')?.toLowerCase().includes('viewport') ||
+              btn.getAttribute('aria-label')?.toLowerCase().includes('viewport')
+            ) as HTMLElement;
+
+            if (viewportButton) {
+              const rect = viewportButton.getBoundingClientRect();
+              return {
+                found: true,
+                left: rect.left,
+                top: rect.top,
+                right: rect.right,
+                bottom: rect.bottom,
+                width: rect.width,
+                height: rect.height,
+                centerX: rect.left + rect.width / 2,
+                centerY: rect.top + rect.height / 2
+              };
+            }
+            return { found: false };
+          }
+        });
+
+        // Close the test tab
+        await chrome.tabs.remove(newTab.id);
+
+        const buttonInfo = buttonBounds[0]?.result;
+        
+        if (!buttonInfo?.found) {
+          return {
+            name: 'Vision + Function Calling',
+            status: 'fail',
+            success: false,
+            duration,
+            screenshot: testImage,
+            details: `✗ Could not find viewport information button (📐) on sidebar\n\nTest may have failed due to page load issues or button not found in DOM.`,
+            data
+          };
+        }
+
+        // Check if clicked coordinates are INSIDE the button bounds
+        const clickedInsideButton = 
+          clickX >= buttonInfo.left && 
+          clickX <= buttonInfo.right && 
+          clickY >= buttonInfo.top && 
+          clickY <= buttonInfo.bottom;
+
+        // Calculate distance from button center
+        const distance = Math.sqrt(
+          Math.pow(clickX - buttonInfo.centerX, 2) + 
+          Math.pow(clickY - buttonInfo.centerY, 2)
+        );
 
         return {
           name: 'Vision + Function Calling',
-          status: coordinatesGood ? 'pass' : 'partial',
-          success: coordinatesGood,
+          status: clickedInsideButton ? 'pass' : 'fail',
+          success: clickedInsideButton,
           duration,
-          details: `${coordinatesGood ? '✓' : '⚠'} Vision + Function Calling ${coordinatesGood ? 'Working!' : 'Partially Working'}\n\nResponse Time: ${duration}ms\nTool Call: ${toolCall.function?.name}\nX: ${args.x} ${xReasonable ? '✓' : '✗ (Expected: 150-250)'}\nY: ${args.y} ${yReasonable ? '✓' : '✗ (Expected: 120-160)'}\n\nButton Location: Center ~(200, 140)`,
+          screenshot: testImage,
+          clickedAt: { x: Math.round(clickX), y: Math.round(clickY) },
+          buttonCenter: { x: Math.round(buttonInfo.centerX), y: Math.round(buttonInfo.centerY) },
+          details: `${clickedInsideButton ? '✓' : '✗'} Vision + Function Calling ${clickedInsideButton ? 'Working!' : 'Failed'}\n\n` +
+            `Test Type: True vision test - Atlas Sidebar viewport button\n` +
+            `Target: 📐 Viewport Information button\n` +
+            `Response Time: ${duration}ms\n` +
+            `${qwenWorkaroundApplied ? '🔧 Qwen Workaround Applied: Coordinates were formatted as array [x,y] and have been corrected.\n\n' : ''}` +
+            `Tool Call: ${toolCall.function?.name}\n` +
+            `AI Clicked: (${Math.round(clickX)}, ${Math.round(clickY)})\n` +
+            `Button Bounds: (${Math.round(buttonInfo.left)}, ${Math.round(buttonInfo.top)}) to (${Math.round(buttonInfo.right)}, ${Math.round(buttonInfo.bottom)})\n` +
+            `Button Center: (${Math.round(buttonInfo.centerX)}, ${Math.round(buttonInfo.centerY)})\n` +
+            `Distance from Center: ${Math.round(distance)}px\n` +
+            `Button Size: ${Math.round(buttonInfo.width)}x${Math.round(buttonInfo.height)}px\n` +
+            `Viewport: ${viewportInfo.width}x${viewportInfo.height}\n\n` +
+            `${clickedInsideButton ? '✅ AI successfully found and clicked the viewport button!' : '❌ AI clicked outside the button bounds'}\n\n` +
+            `📸 Screenshot of Atlas Sidebar available below\n` +
+            `🐛 Check browser console for detailed debug logs`,
           data
         };
       } else {
@@ -378,6 +722,15 @@ function SettingsPage() {
         };
       }
     } catch (error: any) {
+      // Try to close the test tab if it was created
+      try {
+        if (newTab?.id) {
+          await chrome.tabs.remove(newTab.id);
+        }
+      } catch (closeError) {
+        console.error('Could not close test tab:', closeError);
+      }
+
       return {
         name: 'Vision + Function Calling',
         status: 'fail',
@@ -662,6 +1015,77 @@ function SettingsPage() {
                         }}>
                           {result.details || 'No details available'}
                         </pre>
+
+                        {/* Show screenshot for Test 4 if available */}
+                        {result.screenshot && (
+                          <div style={{ marginTop: '15px' }}>
+                            <h6 style={{ color: '#6db3ff', marginBottom: '10px' }}>📸 Test Screenshot</h6>
+                            <div style={{
+                              position: 'relative',
+                              maxWidth: '100%',
+                              border: '2px solid #333',
+                              borderRadius: '8px',
+                              overflow: 'hidden'
+                            }}>
+                              <img
+                                src={result.screenshot}
+                                alt="Test screenshot"
+                                style={{
+                                  width: '100%',
+                                  display: 'block',
+                                  cursor: 'pointer'
+                                }}
+                                onClick={() => {
+                                  // Open in new tab when clicked
+                                  const win = window.open();
+                                  if (win) {
+                                    win.document.write(`
+                                      <html>
+                                        <head>
+                                          <title>Test 4 Screenshot - Full Size</title>
+                                          <style>
+                                            body { margin: 0; padding: 20px; background: #1a1a1a; }
+                                            img { max-width: 100%; border: 2px solid #444; }
+                                            .info { color: white; font-family: Arial; margin-bottom: 15px; background: #2a2a2a; padding: 15px; border-radius: 8px; }
+                                          </style>
+                                        </head>
+                                        <body>
+                                          <div class="info">
+                                            <h3>Test 4: What The Model Saw</h3>
+                                            <p><strong>Test Type:</strong> Real UI Button (Save Settings)</p>
+                                            <p><strong>Save Button Center:</strong> (${result.buttonCenter.x}, ${result.buttonCenter.y})</p>
+                                            <p><strong>Model Clicked At:</strong> (${result.clickedAt.x}, ${result.clickedAt.y})</p>
+                                            <p style="color: #ff6b6b;">🔴 Look at where the model clicked: (${result.clickedAt.x}, ${result.clickedAt.y})</p>
+                                            <p style="color: #4a9eff;">🔵 The "Save Settings" button should be visible in the screenshot</p>
+                                          </div>
+                                          <img src="${result.screenshot}" />
+                                        </body>
+                                      </html>
+                                    `);
+                                  }
+                                }}
+                              />
+                              {/* Overlay click marker */}
+                              {result.clickedAt && (
+                                <div style={{
+                                  position: 'absolute',
+                                  left: `${result.clickedAt.x}px`,
+                                  top: `${result.clickedAt.y}px`,
+                                  width: '20px',
+                                  height: '20px',
+                                  border: '3px solid red',
+                                  borderRadius: '50%',
+                                  background: 'rgba(255, 0, 0, 0.3)',
+                                  transform: 'translate(-50%, -50%)',
+                                  pointerEvents: 'none'
+                                }} />
+                              )}
+                            </div>
+                            <p style={{ fontSize: '11px', color: '#888', marginTop: '8px', fontStyle: 'italic' }}>
+                              🖱️ Click image to view full size in new tab
+                            </p>
+                          </div>
+                        )}
                       </div>
                     ))}
                   </div>

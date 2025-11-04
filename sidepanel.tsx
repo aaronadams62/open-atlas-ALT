@@ -1,3 +1,4 @@
+// Force rebuild - Test button added
 import { useState, useEffect, useRef } from 'react';
 import { createRoot } from 'react-dom/client';
 import ReactMarkdown from 'react-markdown';
@@ -5,6 +6,8 @@ import remarkGfm from 'remark-gfm';
 import type { Settings, MCPClient, Message } from './types';
 import { GeminiResponseSchema } from './types';
 import { stepCountIs } from 'ai';
+import { streamWithLocalLLMBrowserTools } from './localBrowserTools';
+import { runAllTests, type TestResult } from './browserTests';
 
 // Custom component to handle link clicks - opens in new tab
 const LinkComponent = ({ href, children }: { href?: string; children?: React.ReactNode }) => {
@@ -79,7 +82,17 @@ function ChatSidebar() {
   const [browserToolsEnabled, setBrowserToolsEnabled] = useState(false);
   const [showBrowserToolsWarning, setShowBrowserToolsWarning] = useState(false);
   const [isUserScrolled, setIsUserScrolled] = useState(false);
+  const [viewportInfo, setViewportInfo] = useState<{
+    viewport: { width: number; height: number };
+    screenshot: { width: number; height: number };
+    monitor: { width: number; height: number };
+    sidebar: number;
+  } | null>(null);
+  const [showTestPanel, setShowTestPanel] = useState(false);
+  const [testResults, setTestResults] = useState<any[]>([]);
+  const [isRunningTests, setIsRunningTests] = useState(false);
   const abortControllerRef = useRef<AbortController | null>(null);
+  const testAbortControllerRef = useRef<AbortController | null>(null);
   const mcpClientRef = useRef<MCPClient | null>(null);
   const mcpToolsRef = useRef<Record<string, unknown> | null>(null);
   const listenerAttachedRef = useRef(false);
@@ -302,7 +315,7 @@ function ChatSidebar() {
   const toggleBrowserTools = async () => {
     const newValue = !browserToolsEnabled;
 
-    // Check if user has Google API key before enabling Browser Tools
+    // Check if user has proper configuration before enabling Browser Tools
     if (newValue) {
       if (!settings) {
         alert('⚠️ Please configure your settings first.');
@@ -310,31 +323,47 @@ function ChatSidebar() {
         return;
       }
 
+      // Check provider-specific requirements
       if (settings.provider === 'local') {
-        const confirmed = window.confirm(
-          '🌐 Browser Tools requires Google Gemini API\n\n' +
-          'Browser Tools uses Gemini 2.5 Computer Use for browser automation, which is only available with Google API.\n\n' +
-          'Local LLMs cannot be used for Browser Tools. Would you like to switch to Google provider?'
-        );
-        if (confirmed) {
-          openSettings();
+        // Local LLM needs endpoint configured
+        if (!settings.localLLMEndpoint) {
+          const confirmed = window.confirm(
+            '🤖 Browser Tools with Local LLM\n\n' +
+            'Browser Tools with local LLM requires:\n' +
+            '- A local LLM endpoint (LM Studio, Ollama, etc.)\n' +
+            '- Model with vision + function calling support\n\n' +
+            'Would you like to open Settings to configure your local LLM?'
+          );
+          if (confirmed) {
+            openSettings();
+          }
+          return;
         }
+        // Local LLM is configured, enable Browser Tools
+        setBrowserToolsEnabled(true);
         return;
       }
 
-      if (settings.provider !== 'google' || !settings.apiKey) {
-        const confirmed = window.confirm(
-          '🌐 Browser Tools requires a Google API key\n\n' +
-          'Browser Tools uses Gemini 2.5 Computer Use for browser automation.\n\n' +
-          'Would you like to open Settings to add your Google API key?'
-        );
-        if (confirmed) {
-          openSettings();
+      if (settings.provider === 'google') {
+        // Google needs API key
+        if (!settings.apiKey) {
+          const confirmed = window.confirm(
+            '🌐 Browser Tools requires a Google API key\n\n' +
+            'Browser Tools uses Gemini 2.5 Computer Use for browser automation.\n\n' +
+            'Would you like to open Settings to add your Google API key?'
+          );
+          if (confirmed) {
+            openSettings();
+          }
+          return;
         }
+        // Google is configured, enable Browser Tools
+        setBrowserToolsEnabled(true);
         return;
       }
     }
 
+    // Disable Browser Tools (newValue is false)
     setBrowserToolsEnabled(newValue);
 
     if (newValue) {
@@ -349,6 +378,64 @@ function ChatSidebar() {
       mcpClientRef.current = null;
       mcpToolsRef.current = null;
       setShowBrowserToolsWarning(false);
+    }
+  };
+
+  const fetchViewportInfo = async () => {
+    try {
+      // Get current tab
+      const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+      if (!tab || !tab.id) {
+        alert('⚠️ No active tab found');
+        return;
+      }
+
+      // Get viewport dimensions from page context
+      chrome.tabs.sendMessage(tab.id, { type: 'GET_PAGE_CONTEXT' }, async (pageContext) => {
+        if (chrome.runtime.lastError || !pageContext || !pageContext.viewport) {
+          alert('⚠️ Could not get viewport info\n\nMake sure you\'re on a regular webpage (not chrome:// or extension pages)');
+          return;
+        }
+
+        const viewport = pageContext.viewport;
+
+        // Capture screenshot to validate dimensions
+        const screenshotDataUrl = await chrome.tabs.captureVisibleTab({ format: 'png' });
+
+        // Extract screenshot dimensions
+        const img = new Image();
+        img.onload = () => {
+          const screenshotDims = { width: img.width, height: img.height };
+          const monitorDims = { width: window.screen.width, height: window.screen.height };
+          const sidebarWidth = monitorDims.width - viewport.width;
+
+          setViewportInfo({
+            viewport: { width: viewport.width, height: viewport.height },
+            screenshot: screenshotDims,
+            monitor: monitorDims,
+            sidebar: sidebarWidth
+          });
+
+          // Show detailed popup
+          const match = Math.abs(screenshotDims.width - viewport.width) <= 1 &&
+                       Math.abs(screenshotDims.height - viewport.height) <= 1;
+
+          alert(
+            `📐 Viewport Information\n\n` +
+            `Monitor: ${monitorDims.width}x${monitorDims.height}\n` +
+            `Sidebar Width: ~${sidebarWidth}px\n` +
+            `Viewport (reported): ${viewport.width}x${viewport.height}\n` +
+            `Screenshot (actual): ${screenshotDims.width}x${screenshotDims.height}\n` +
+            `Device Pixel Ratio: ${viewport.devicePixelRatio}\n` +
+            `Scroll Position: (${viewport.scrollX}, ${viewport.scrollY})\n\n` +
+            `${match ? '✓ Dimensions match!' : '⚠️ Dimension mismatch detected!'}`
+          );
+        };
+        img.src = screenshotDataUrl;
+      });
+    } catch (error) {
+      console.error('Error fetching viewport info:', error);
+      alert(`❌ Error: ${error}`);
     }
   };
 
@@ -1390,24 +1477,10 @@ GUIDELINES:
     abortControllerRef.current = new AbortController();
 
     try {
-      // BROWSER TOOLS MODE - Use Gemini Computer Use API
+      // BROWSER TOOLS MODE - Route based on provider
       if (browserToolsEnabled) {
 
-        // Safety check: Ensure we have Google API key
-        if (settings.provider !== 'google' || !settings.apiKey) {
-          setBrowserToolsEnabled(false);
-          setMessages(prev => {
-            const updated = [...prev];
-            const lastMsg = updated[updated.length - 1];
-            if (lastMsg && lastMsg.role === 'assistant') {
-              lastMsg.content = '⚠️ **Browser Tools requires a Google API key**\n\nBrowser Tools uses Gemini 2.5 Computer Use.\n\nPlease:\n1. Open Settings (⚙️)\n2. Select "Google" as provider\n3. Add your Google API key\n4. Try again';
-            }
-            return updated;
-          });
-          setIsLoading(false);
-          return;
-        }
-
+        // Close any existing MCP clients (not needed for browser tools)
         if (mcpClientRef.current) {
           try {
             await mcpClientRef.current.close();
@@ -1418,7 +1491,97 @@ GUIDELINES:
           mcpToolsRef.current = null;
         }
 
-        await streamWithGeminiComputerUse(newMessages);
+        // Route to appropriate browser tools implementation
+        if (settings.provider === 'local') {
+          // LOCAL LLM BROWSER TOOLS
+          if (!settings.localLLMEndpoint) {
+            setBrowserToolsEnabled(false);
+            setMessages(prev => {
+              const updated = [...prev];
+              const lastMsg = updated[updated.length - 1];
+              if (lastMsg && lastMsg.role === 'assistant') {
+                lastMsg.content = '⚠️ **Browser Tools requires a local LLM endpoint**\n\nPlease:\n1. Open Settings (⚙️)\n2. Configure your local LLM endpoint\n3. Try again';
+              }
+              return updated;
+            });
+            setIsLoading(false);
+            return;
+          }
+
+          // Use local LLM browser tools
+          await streamWithLocalLLMBrowserTools(
+            settings,
+            newMessages,
+            (chunk) => {
+              // Append streamed text to assistant's message
+              setMessages(prev => {
+                const updated = [...prev];
+                const lastMsg = updated[updated.length - 1];
+                if (lastMsg && lastMsg.role === 'assistant') {
+                  lastMsg.content += chunk;
+                } else {
+                  updated.push({
+                    id: Date.now().toString(),
+                    role: 'assistant',
+                    content: chunk
+                  });
+                }
+                return updated;
+              });
+            },
+            () => {
+              // On complete
+              setIsLoading(false);
+            },
+            (error) => {
+              // On error
+              console.error('[Browser Tools] Error:', error);
+              setMessages(prev => {
+                const updated = [...prev];
+                const lastMsg = updated[updated.length - 1];
+                if (lastMsg && lastMsg.role === 'assistant') {
+                  lastMsg.content += `\n\n❌ Error: ${error}`;
+                }
+                return updated;
+              });
+              setIsLoading(false);
+            },
+            abortControllerRef.current?.signal
+          );
+
+        } else if (settings.provider === 'google') {
+          // GOOGLE BROWSER TOOLS (Gemini Computer Use)
+          if (!settings.apiKey) {
+            setBrowserToolsEnabled(false);
+            setMessages(prev => {
+              const updated = [...prev];
+              const lastMsg = updated[updated.length - 1];
+              if (lastMsg && lastMsg.role === 'assistant') {
+                lastMsg.content = '⚠️ **Browser Tools requires a Google API key**\n\nBrowser Tools uses Gemini 2.5 Computer Use.\n\nPlease:\n1. Open Settings (⚙️)\n2. Add your Google API key\n3. Try again';
+              }
+              return updated;
+            });
+            setIsLoading(false);
+            return;
+          }
+
+          await streamWithGeminiComputerUse(newMessages);
+
+        } else {
+          // Unknown provider
+          setBrowserToolsEnabled(false);
+          setMessages(prev => {
+            const updated = [...prev];
+            const lastMsg = updated[updated.length - 1];
+            if (lastMsg && lastMsg.role === 'assistant') {
+              lastMsg.content = '⚠️ **Unsupported provider for Browser Tools**\n\nBrowser Tools supports:\n- Google (Gemini Computer Use)\n- Local LLM (with vision + function calling)';
+            }
+            return updated;
+          });
+          setIsLoading(false);
+          return;
+        }
+
       } else if (settings.composioApiKey && settings.provider === 'google') {
         if (isComposioSessionExpired()) {
           console.warn('Composio session expired, reinitializing...');
@@ -1573,6 +1736,53 @@ GUIDELINES:
     );
   }
 
+  // Run browser tools tests
+  const handleRunTests = async () => {
+    if (!settings || isRunningTests) return;
+
+    setIsRunningTests(true);
+    setTestResults([]);
+    setShowTestPanel(true);
+
+    // Create abort controller for test cancellation
+    testAbortControllerRef.current = new AbortController();
+
+    try {
+      await runAllTests(
+        settings,
+        (result: TestResult) => {
+          setTestResults(prev => [...prev, result]);
+        },
+        testAbortControllerRef.current.signal
+      );
+    } catch (error: any) {
+      console.error('Test error:', error);
+    } finally {
+      setIsRunningTests(false);
+      testAbortControllerRef.current = null;
+    }
+  };
+
+  // Cancel running tests
+  const cancelTests = () => {
+    if (testAbortControllerRef.current) {
+      testAbortControllerRef.current.abort();
+      setIsRunningTests(false);
+      testAbortControllerRef.current = null;
+
+      // Add cancellation message to test results
+      setTestResults(prev => [
+        ...prev,
+        {
+          name: 'Tests Cancelled',
+          status: 'fail',
+          success: false,
+          details: '🛑 Tests were cancelled by user',
+        }
+      ]);
+    }
+  };
+
   return (
     <div className="chat-container dark-mode">
       <div className="chat-header">
@@ -1585,6 +1795,45 @@ GUIDELINES:
           </p>
         </div>
         <div style={{ display: 'flex', gap: '8px', alignItems: 'center' }}>
+          <button
+            onClick={isRunningTests ? cancelTests : handleRunTests}
+            className={`settings-icon-btn ${showTestPanel ? 'active' : ''}`}
+            title={isRunningTests ? 'Cancel Tests' : 'Test Browser Tools'}
+            disabled={isLoading && !isRunningTests}
+            style={{
+              fontSize: '16px',
+              cursor: isRunningTests ? 'pointer' : undefined,
+              opacity: isRunningTests ? 1 : undefined
+            }}
+          >
+            {isRunningTests ? '⏹' : '🧪'}
+          </button>
+          <button
+            onClick={fetchViewportInfo}
+            className="settings-icon-btn"
+            title={viewportInfo
+              ? `Viewport: ${viewportInfo.viewport.width}x${viewportInfo.viewport.height}`
+              : 'Check Viewport Dimensions'}
+            disabled={isLoading}
+            style={{
+              fontSize: '16px',
+              position: 'relative'
+            }}
+          >
+            📐
+            {viewportInfo && (
+              <span style={{
+                fontSize: '9px',
+                position: 'absolute',
+                bottom: '2px',
+                right: '2px',
+                background: '#4CAF50',
+                borderRadius: '50%',
+                width: '6px',
+                height: '6px'
+              }}></span>
+            )}
+          </button>
           <button
             onClick={toggleBrowserTools}
             className={`settings-icon-btn ${browserToolsEnabled ? 'active' : ''}`}
@@ -1626,6 +1875,144 @@ GUIDELINES:
         </div>
       )}
 
+      {showTestPanel && (
+        <div style={{
+          padding: '16px',
+          background: '#1e1e1e',
+          borderBottom: '1px solid #333',
+          maxHeight: '400px',
+          overflowY: 'auto'
+        }}>
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '12px' }}>
+            <h3 style={{ margin: 0, fontSize: '16px', color: '#fff' }}>🧪 Browser Tools Tests</h3>
+            <button
+              onClick={() => setShowTestPanel(false)}
+              style={{
+                background: 'transparent',
+                border: 'none',
+                color: '#888',
+                cursor: 'pointer',
+                fontSize: '18px'
+              }}
+            >
+              ✕
+            </button>
+          </div>
+
+          {isRunningTests && testResults.length === 0 && (
+            <div style={{ textAlign: 'center', padding: '20px', color: '#888' }}>
+              <div style={{ fontSize: '24px', marginBottom: '8px' }}>⏳</div>
+              <div>Running tests...</div>
+            </div>
+          )}
+
+          {testResults.map((result, idx) => (
+            <div
+              key={idx}
+              style={{
+                padding: '12px',
+                marginBottom: '8px',
+                background: '#2d2d2d',
+                borderRadius: '6px',
+                borderLeft: `4px solid ${
+                  result.status === 'pass' ? '#4CAF50' :
+                  result.status === 'partial' ? '#FFA726' :
+                  '#F44336'
+                }`
+              }}
+            >
+              <div style={{
+                display: 'flex',
+                justifyContent: 'space-between',
+                alignItems: 'center',
+                marginBottom: '8px'
+              }}>
+                <span style={{ fontWeight: 'bold', color: '#fff' }}>
+                  {result.status === 'pass' ? '✓' : result.status === 'partial' ? '⚠' : '✗'} {result.name}
+                </span>
+                {result.duration && (
+                  <span style={{ fontSize: '12px', color: '#888' }}>
+                    {result.duration}ms
+                  </span>
+                )}
+              </div>
+              <div style={{
+                whiteSpace: 'pre-wrap',
+                fontSize: '13px',
+                color: '#ccc',
+                fontFamily: 'monospace'
+              }}>
+                {result.details}
+              </div>
+              {result.screenshot && (
+                <div style={{ marginTop: '8px', position: 'relative' }}>
+                  <img 
+                    src={result.screenshot} 
+                    alt="Test screenshot"
+                    onClick={() => {
+                      // Open screenshot in new tab
+                      const newTab = window.open();
+                      if (newTab) {
+                        newTab.document.write(`
+                          <html>
+                            <head>
+                              <title>Test Screenshot - ${result.name}</title>
+                              <style>
+                                body { margin: 0; background: #000; display: flex; justify-content: center; align-items: center; min-height: 100vh; }
+                                img { max-width: 100%; max-height: 100vh; object-fit: contain; }
+                              </style>
+                            </head>
+                            <body><img src="${result.screenshot}" alt="Test screenshot" /></body>
+                          </html>
+                        `);
+                      }
+                    }}
+                    style={{
+                      maxWidth: '100%',
+                      borderRadius: '4px',
+                      border: '1px solid #444',
+                      cursor: 'pointer',
+                      transition: 'border-color 0.2s'
+                    }}
+                    onMouseEnter={(e) => {
+                      (e.target as HTMLImageElement).style.borderColor = '#888';
+                    }}
+                    onMouseLeave={(e) => {
+                      (e.target as HTMLImageElement).style.borderColor = '#444';
+                    }}
+                  />
+                  <div style={{
+                    position: 'absolute',
+                    bottom: '8px',
+                    right: '8px',
+                    background: 'rgba(0,0,0,0.7)',
+                    color: '#fff',
+                    padding: '4px 8px',
+                    borderRadius: '4px',
+                    fontSize: '11px',
+                    pointerEvents: 'none'
+                  }}>
+                    🔍 Click to view full size
+                  </div>
+                </div>
+              )}
+            </div>
+          ))}
+
+          {!isRunningTests && testResults.length > 0 && (
+            <div style={{
+              marginTop: '12px',
+              padding: '8px',
+              textAlign: 'center',
+              color: '#888',
+              fontSize: '13px'
+            }}>
+              {testResults.filter(r => r.success).length} / {testResults.length} tests passed
+            </div>
+          )}
+        </div>
+      )}
+
       <div className="messages-container" ref={messagesContainerRef}>
         {messages.length === 0 ? (
           <div className="welcome-message">
@@ -1655,6 +2042,49 @@ GUIDELINES:
                   )
                 )}
               </div>
+
+              {/* Render screenshots if message has images */}
+              {message.images && message.images.length > 0 && (
+                <div className="message-screenshots">
+                  {message.images.map((imageUrl, index) => (
+                    <div key={`${message.id}-img-${index}`} className="screenshot-container">
+                      <img
+                        src={imageUrl}
+                        alt={`Screenshot ${index + 1}`}
+                        className={`screenshot ${message.expanded ? 'expanded' : 'thumbnail'}`}
+                        onClick={() => {
+                          // Toggle expand/collapse for this message
+                          setMessages(prevMessages =>
+                            prevMessages.map(msg =>
+                              msg.id === message.id
+                                ? { ...msg, expanded: !msg.expanded }
+                                : msg
+                            )
+                          );
+                        }}
+                        style={{
+                          cursor: 'pointer',
+                          maxWidth: message.expanded ? '100%' : '200px',
+                          maxHeight: message.expanded ? 'none' : '150px',
+                          objectFit: message.expanded ? 'contain' : 'cover',
+                          border: '1px solid #e5e7eb',
+                          borderRadius: '8px',
+                          marginTop: '8px',
+                          transition: 'all 0.3s ease'
+                        }}
+                      />
+                      <div style={{
+                        fontSize: '11px',
+                        color: '#6b7280',
+                        marginTop: '4px',
+                        fontStyle: 'italic'
+                      }}>
+                        {message.expanded ? '🔍 Click to minimize' : '🔍 Click to expand'}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
             </div>
           ))
         )}

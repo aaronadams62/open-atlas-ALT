@@ -502,6 +502,16 @@
                     const toolCall = data.choices[0].message.tool_calls[0];
                     const args = JSON.parse(toolCall.function?.arguments || '{}');
 
+                    // QWEN WORKAROUND: Fix coordinate formatting bug
+                    let qwenWorkaroundApplied = false;
+                    if (Array.isArray(args.x) && args.x.length === 2 && args.y === undefined) {
+                        console.log('🔧 Qwen workaround applied: Converting x array to separate x,y', args.x);
+                        const [newX, newY] = args.x;
+                        args.x = newX;
+                        args.y = newY;
+                        qwenWorkaroundApplied = true;
+                    }
+
                     // Check if coordinates are reasonable (button is at ~150-250, 120-160)
                     const xReasonable = args.x >= 100 && args.x <= 300;
                     const yReasonable = args.y >= 80 && args.y <= 200;
@@ -518,6 +528,7 @@
                     resultDiv.innerHTML =
                         `${coordinatesGood ? '✓' : '⚠'} Vision + Function Calling ${coordinatesGood ? 'Working!' : 'Partially Working'}\n\n` +
                         `Response Time: ${duration}ms\n\n` +
+                        `${qwenWorkaroundApplied ? '🔧 Qwen Workaround Applied: Coordinates were formatted as array [x,y] and have been corrected.\n\n' : ''}` +
                         `Tool Call:\n` +
                         `  Function: ${toolCall.function?.name}\n` +
                         `  X: ${args.x} ${xReasonable ? '✓' : '✗ (Expected: 150-250)'}\n` +
