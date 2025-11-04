@@ -164,6 +164,120 @@ chrome.runtime.onMessage.addListener((request, _sender, sendResponse) => {
     return true;
   }
 
+  // Show automation border
+  if (request.type === 'SHOW_AUTOMATION_BORDER') {
+    (async () => {
+      try {
+        const tabs = await chrome.tabs.query({ active: true, currentWindow: true });
+        if (tabs[0]?.id) {
+          await ensureContentScript(tabs[0].id);
+          await chrome.tabs.sendMessage(tabs[0].id, { type: 'SHOW_AUTOMATION_BORDER' });
+          sendResponse({ success: true });
+        } else {
+          sendResponse({ success: false, error: 'No active tab found' });
+        }
+      } catch (error) {
+        sendResponse({ success: false, error: (error as Error).message });
+      }
+    })();
+    return true;
+  }
+
+  // Hide automation border
+  if (request.type === 'HIDE_AUTOMATION_BORDER') {
+    (async () => {
+      try {
+        const tabs = await chrome.tabs.query({ active: true, currentWindow: true });
+        if (tabs[0]?.id) {
+          await chrome.tabs.sendMessage(tabs[0].id, { type: 'HIDE_AUTOMATION_BORDER' });
+          sendResponse({ success: true });
+        } else {
+          sendResponse({ success: false, error: 'No active tab found' });
+        }
+      } catch (error) {
+        sendResponse({ success: false, error: (error as Error).message });
+      }
+    })();
+    return true;
+  }
+
+  // Show AI cursor
+  if (request.type === 'SHOW_AI_CURSOR') {
+    (async () => {
+      try {
+        const tabs = await chrome.tabs.query({ active: true, currentWindow: true });
+        if (tabs[0]?.id) {
+          await ensureContentScript(tabs[0].id);
+          await chrome.tabs.sendMessage(tabs[0].id, { 
+            type: 'SHOW_AI_CURSOR',
+            x: request.x,
+            y: request.y
+          });
+          sendResponse({ success: true });
+        } else {
+          sendResponse({ success: false, error: 'No active tab found' });
+        }
+      } catch (error) {
+        sendResponse({ success: false, error: (error as Error).message });
+      }
+    })();
+    return true;
+  }
+
+  // Hide AI cursor
+  if (request.type === 'HIDE_AI_CURSOR') {
+    (async () => {
+      try {
+        const tabs = await chrome.tabs.query({ active: true, currentWindow: true });
+        if (tabs[0]?.id) {
+          await chrome.tabs.sendMessage(tabs[0].id, { type: 'HIDE_AI_CURSOR' });
+          sendResponse({ success: true });
+        } else {
+          sendResponse({ success: false, error: 'No active tab found' });
+        }
+      } catch (error) {
+        sendResponse({ success: false, error: (error as Error).message });
+      }
+    })();
+    return true;
+  }
+
+  // Hide overlays for screenshot
+  if (request.type === 'HIDE_OVERLAYS_FOR_SCREENSHOT') {
+    (async () => {
+      try {
+        const tabs = await chrome.tabs.query({ active: true, currentWindow: true });
+        if (tabs[0]?.id) {
+          await chrome.tabs.sendMessage(tabs[0].id, { type: 'HIDE_OVERLAYS_FOR_SCREENSHOT' });
+          sendResponse({ success: true });
+        } else {
+          sendResponse({ success: false, error: 'No active tab found' });
+        }
+      } catch (error) {
+        sendResponse({ success: false, error: (error as Error).message });
+      }
+    })();
+    return true;
+  }
+
+  // Restore overlays after screenshot
+  if (request.type === 'RESTORE_OVERLAYS') {
+    (async () => {
+      try {
+        const tabs = await chrome.tabs.query({ active: true, currentWindow: true });
+        if (tabs[0]?.id) {
+          await chrome.tabs.sendMessage(tabs[0].id, { type: 'RESTORE_OVERLAYS' });
+          sendResponse({ success: true });
+        } else {
+          sendResponse({ success: false, error: 'No active tab found' });
+        }
+      } catch (error) {
+        sendResponse({ success: false, error: (error as Error).message });
+      }
+    })();
+    return true;
+  }
+
   // Take screenshot
   if (request.type === 'TAKE_SCREENSHOT') {
     (async () => {
@@ -268,6 +382,42 @@ chrome.runtime.onMessage.addListener((request, _sender, sendResponse) => {
         if (tabs[0]?.id) {
           await chrome.tabs.update(tabs[0].id, { url: request.url });
           sendResponse({ success: true, url: request.url });
+        } else {
+          sendResponse({ success: false, error: 'No active tab found' });
+        }
+      } catch (error) {
+        sendResponse({ success: false, error: (error as Error).message });
+      }
+    })();
+    return true;
+  }
+
+  // Go back
+  if (request.type === 'GO_BACK') {
+    (async () => {
+      try {
+        const tabs = await chrome.tabs.query({ active: true, currentWindow: true });
+        if (tabs[0]?.id) {
+          await chrome.tabs.goBack(tabs[0].id);
+          sendResponse({ success: true });
+        } else {
+          sendResponse({ success: false, error: 'No active tab found' });
+        }
+      } catch (error) {
+        sendResponse({ success: false, error: (error as Error).message });
+      }
+    })();
+    return true;
+  }
+
+  // Go forward
+  if (request.type === 'GO_FORWARD') {
+    (async () => {
+      try {
+        const tabs = await chrome.tabs.query({ active: true, currentWindow: true });
+        if (tabs[0]?.id) {
+          await chrome.tabs.goForward(tabs[0].id);
+          sendResponse({ success: true });
         } else {
           sendResponse({ success: false, error: 'No active tab found' });
         }

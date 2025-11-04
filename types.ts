@@ -10,6 +10,7 @@ export interface Settings {
   toolMode?: ToolMode;
   composioApiKey?: string;
   localLLMEndpoint?: string; // URL for local LLM endpoint (e.g., http://localhost:1234/v1/chat/completions)
+  maxContextTokens?: number; // Maximum context window size (default: 100000, adjust based on your model)
 }
 
 export interface ComposioSession {
@@ -40,6 +41,22 @@ export interface Message {
 }
 
 /**
+ * Chat session for persistence across reloads
+ */
+export interface ChatSession {
+  id: string;
+  title: string; // Auto-generated from first message or user-set
+  messages: Message[];
+  createdAt: number;
+  updatedAt: number;
+  browserToolsEnabled: boolean;
+  settings?: {
+    provider: string;
+    model: string;
+  };
+}
+
+/**
  * Browser action tracking for transparency and debugging
  */
 export interface BrowserAction {
@@ -56,6 +73,33 @@ export interface BrowserAction {
   screenshotBefore?: string;
   screenshotAfter?: string;
   retryCount?: number;
+}
+
+// Enhanced element info with position awareness for dynamic page discovery
+export interface PageElement {
+  id: number;
+  tagName: string;
+  type?: string; // input type, button type, etc.
+  text: string;
+  selector: string;
+  position: 'visible' | 'above' | 'below' | 'left' | 'right';
+  distance: number; // pixels from viewport edge (0 if visible)
+  bounds: {
+    x: number;
+    y: number;
+    width: number;
+    height: number;
+    centerX: number;
+    centerY: number;
+  };
+  attributes: {
+    id?: string;
+    class?: string;
+    role?: string;
+    ariaLabel?: string;
+    placeholder?: string;
+    href?: string;
+  };
 }
 
 export interface PageContext {
@@ -80,6 +124,22 @@ export interface PageContext {
     scrollX: number;
     scrollY: number;
     devicePixelRatio: number;
+  };
+  // Enhanced: ALL interactive elements with position awareness
+  allElements?: PageElement[];
+  elementsSummary?: {
+    total: number;
+    visible: number;
+    above: number;
+    below: number;
+    left: number;
+    right: number;
+    canScrollUp: boolean;
+    canScrollDown: boolean;
+    canScrollLeft: boolean;
+    canScrollRight: boolean;
+    scrollableHeight: number;
+    scrollableWidth: number;
   };
 }
 

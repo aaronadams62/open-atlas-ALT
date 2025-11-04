@@ -22,6 +22,7 @@ function SettingsPage() {
     toolMode: 'tool-router',
     composioApiKey: '',
     localLLMEndpoint: 'http://localhost:1234/v1/chat/completions',
+    maxContextTokens: 100000,
   });
   const [saved, setSaved] = useState(false);
   const [showApiKey, setShowApiKey] = useState(false);
@@ -803,6 +804,25 @@ INSTRUCTIONS:
             />
             <p className="help-text">
               Optional: Specify model name if your endpoint requires it. Leave empty to auto-detect from endpoint.
+            </p>
+          </div>
+        )}
+
+        {settings.provider === 'local' && (
+          <div className="setting-group">
+            <label>Max Context Tokens</label>
+            <input
+              type="number"
+              value={settings.maxContextTokens || 100000}
+              onChange={(e) => setSettings({ ...settings, maxContextTokens: parseInt(e.target.value) || 100000 })}
+              placeholder="100000"
+              className="api-key-input"
+              min="1000"
+              max="1000000"
+              step="1000"
+            />
+            <p className="help-text">
+              Enter the context length shown in LM Studio for your active model.
             </p>
           </div>
         )}

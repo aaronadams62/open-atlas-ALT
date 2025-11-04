@@ -48,6 +48,204 @@ function highlightElement(element: Element, coordinates: { x: number; y: number 
   }, 600);
 }
 
+/**
+ * Show blue automation border around viewport
+ * Indicates AI is actively controlling this tab
+ */
+function showAutomationBorder(): void {
+  // Remove existing border if any
+  hideAutomationBorder();
+
+  const border = document.createElement('div');
+  border.id = 'atlas-automation-border';
+  border.style.cssText = `
+    position: fixed;
+    top: 0;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    pointer-events: none;
+    z-index: 2147483646;
+    border: 4px solid rgba(59, 130, 246, 0.8);
+    box-shadow: 
+      inset 0 0 20px rgba(59, 130, 246, 0.3),
+      0 0 20px rgba(59, 130, 246, 0.3);
+    animation: atlasAutomationPulse 2s ease-in-out infinite;
+  `;
+
+  // Add pulsing animation
+  if (!document.getElementById('atlas-automation-style')) {
+    const style = document.createElement('style');
+    style.id = 'atlas-automation-style';
+    style.textContent = `
+      @keyframes atlasAutomationPulse {
+        0%, 100% {
+          border-color: rgba(59, 130, 246, 0.8);
+          box-shadow: 
+            inset 0 0 20px rgba(59, 130, 246, 0.3),
+            0 0 20px rgba(59, 130, 246, 0.3);
+        }
+        50% {
+          border-color: rgba(59, 130, 246, 1);
+          box-shadow: 
+            inset 0 0 30px rgba(59, 130, 246, 0.5),
+            0 0 30px rgba(59, 130, 246, 0.5);
+        }
+      }
+    `;
+    document.head.appendChild(style);
+  }
+  
+  document.body.appendChild(border);
+  
+  console.log('[Atlas] Automation border shown');
+}
+
+/**
+ * Hide automation border
+ */
+function hideAutomationBorder(): void {
+  const border = document.getElementById('atlas-automation-border');
+  if (border) {
+    border.remove();
+  }
+}
+
+/**
+ * Show red AI cursor at specific coordinates
+ * Indicates where the AI is about to click
+ */
+function showAICursor(x: number, y: number): void {
+  // Remove existing cursor if any
+  hideAICursor();
+
+  const cursor = document.createElement('div');
+  cursor.id = 'atlas-ai-cursor';
+  cursor.innerHTML = `
+    <svg width="32" height="32" viewBox="0 0 32 32" style="transform: translate(-4px, -4px);">
+      <!-- Red arrow pointer -->
+      <path d="M 4 4 L 4 24 L 12 18 L 16 28 L 20 26 L 16 16 L 24 16 Z" 
+            fill="#EF4444" 
+            stroke="#DC2626" 
+            stroke-width="1.5"
+            filter="url(#glow)"/>
+      <!-- Glow effect -->
+      <defs>
+        <filter id="glow">
+          <feGaussianBlur stdDeviation="2" result="coloredBlur"/>
+          <feMerge>
+            <feMergeNode in="coloredBlur"/>
+            <feMergeNode in="SourceGraphic"/>
+          </feMerge>
+        </filter>
+      </defs>
+      <!-- Crosshair at tip -->
+      <circle cx="4" cy="4" r="3" fill="none" stroke="#EF4444" stroke-width="1.5" opacity="0.8"/>
+    </svg>
+  `;
+  
+  cursor.style.cssText = `
+    position: fixed;
+    left: ${x}px;
+    top: ${y}px;
+    pointer-events: none;
+    z-index: 2147483647;
+    animation: atlasCursorAppear 0.3s ease-out, atlasCursorPulse 1s ease-in-out infinite;
+    filter: drop-shadow(0 2px 8px rgba(239, 68, 68, 0.5));
+  `;
+
+  // Add animation styles
+  if (!document.getElementById('atlas-cursor-style')) {
+    const style = document.createElement('style');
+    style.id = 'atlas-cursor-style';
+    style.textContent = `
+      @keyframes atlasCursorAppear {
+        0% {
+          opacity: 0;
+          transform: scale(0.5);
+        }
+        100% {
+          opacity: 1;
+          transform: scale(1);
+        }
+      }
+      
+      @keyframes atlasCursorPulse {
+        0%, 100% {
+          transform: scale(1);
+          opacity: 1;
+        }
+        50% {
+          transform: scale(1.1);
+          opacity: 0.8;
+        }
+      }
+      
+      @keyframes atlasCursorDisappear {
+        0% {
+          opacity: 1;
+          transform: scale(1);
+        }
+        100% {
+          opacity: 0;
+          transform: scale(0.5);
+        }
+      }
+    `;
+    document.head.appendChild(style);
+  }
+  
+  document.body.appendChild(cursor);
+  
+  console.log(`[Atlas] AI cursor shown at (${x}, ${y})`);
+}
+
+/**
+ * Hide AI cursor
+ */
+function hideAICursor(): void {
+  const cursor = document.getElementById('atlas-ai-cursor');
+  if (cursor) {
+    // Fade out animation
+    cursor.style.animation = 'atlasCursorDisappear 0.3s ease-out forwards';
+    setTimeout(() => cursor.remove(), 300);
+  }
+}
+
+/**
+ * Show AI cursor briefly, then hide after delay
+ */
+function showAICursorTemporarily(x: number, y: number, durationMs: number = 1500): void {
+  showAICursor(x, y);
+  setTimeout(() => hideAICursor(), durationMs);
+}
+
+/**
+ * Hide automation overlays temporarily for clean screenshots
+ */
+function hideAutomationOverlaysForScreenshot(): void {
+  const border = document.getElementById('atlas-automation-border');
+  const cursor = document.getElementById('atlas-ai-cursor');
+  
+  if (border) border.style.display = 'none';
+  if (cursor) cursor.style.display = 'none';
+  
+  console.log('[Atlas] Overlays hidden for screenshot');
+}
+
+/**
+ * Restore automation overlays after screenshot
+ */
+function restoreAutomationOverlays(): void {
+  const border = document.getElementById('atlas-automation-border');
+  const cursor = document.getElementById('atlas-ai-cursor');
+  
+  if (border) border.style.display = '';
+  if (cursor) cursor.style.display = '';
+  
+  console.log('[Atlas] Overlays restored after screenshot');
+}
+
 interface PageContext {
   url: string;
   title: string;
@@ -95,6 +293,9 @@ function extractPageContext(): PageContext {
     return meta?.getAttribute('content') || undefined;
   };
 
+  // === ENHANCED: Discover ALL interactive elements with position awareness ===
+  const { allElements, elementsSummary } = extractAllInteractiveElements();
+
   return {
     url: window.location.href,
     title: document.title,
@@ -113,12 +314,165 @@ function extractPageContext(): PageContext {
       scrollX: window.scrollX,
       scrollY: window.scrollY,
       devicePixelRatio: window.devicePixelRatio
-    }
+    },
+    allElements,
+    elementsSummary
   };
 }
 
+/**
+ * Extract ALL interactive elements on the page with position awareness
+ * Returns elements categorized by their position relative to viewport
+ */
+function extractAllInteractiveElements(): {
+  allElements: any[];
+  elementsSummary: any;
+} {
+  // Query all potentially interactive elements
+  const selectors = [
+    'button',
+    'a[href]',
+    'input',
+    'textarea',
+    'select',
+    '[role="button"]',
+    '[role="link"]',
+    '[role="textbox"]',
+    '[role="checkbox"]',
+    '[role="radio"]',
+    '[role="searchbox"]',
+    '[role="combobox"]',
+    '[onclick]',
+    '[tabindex]:not([tabindex="-1"])'
+  ];
+
+  const elements = document.querySelectorAll(selectors.join(', '));
+  const allElements: any[] = [];
+  
+  let visibleCount = 0;
+  let aboveCount = 0;
+  let belowCount = 0;
+  let leftCount = 0;
+  let rightCount = 0;
+
+  const viewportWidth = window.innerWidth;
+  const viewportHeight = window.innerHeight;
+  const scrollX = window.scrollX;
+  const scrollY = window.scrollY;
+
+  elements.forEach((el, idx) => {
+    const htmlEl = el as HTMLElement;
+    const rect = htmlEl.getBoundingClientRect();
+
+    // Skip tiny or invisible elements
+    if (rect.width < 3 || rect.height < 3) return;
+
+    const style = window.getComputedStyle(htmlEl);
+    if (style.display === 'none' || style.visibility === 'hidden' || style.opacity === '0') return;
+
+    // Determine position relative to viewport
+    let position: 'visible' | 'above' | 'below' | 'left' | 'right' = 'visible';
+    let distance = 0;
+
+    const isInViewportHorizontally = rect.left >= -50 && rect.right <= viewportWidth + 50;
+    const isInViewportVertically = rect.top >= -50 && rect.bottom <= viewportHeight + 50;
+
+    if (!isInViewportVertically) {
+      if (rect.bottom < 0) {
+        position = 'above';
+        distance = Math.abs(rect.bottom);
+        aboveCount++;
+      } else if (rect.top > viewportHeight) {
+        position = 'below';
+        distance = rect.top - viewportHeight;
+        belowCount++;
+      }
+    } else if (!isInViewportHorizontally) {
+      if (rect.right < 0) {
+        position = 'left';
+        distance = Math.abs(rect.right);
+        leftCount++;
+      } else if (rect.left > viewportWidth) {
+        position = 'right';
+        distance = rect.left - viewportWidth;
+        rightCount++;
+      }
+    } else {
+      visibleCount++;
+    }
+
+    // Generate selector
+    let selector = htmlEl.tagName.toLowerCase();
+    if (htmlEl.id) selector += `#${htmlEl.id}`;
+    if (htmlEl.className && typeof htmlEl.className === 'string') {
+      const classes = htmlEl.className.split(' ').filter(c => c).slice(0, 2);
+      if (classes.length) selector += `.${classes.join('.')}`;
+    }
+
+    // Get text content
+    let text = '';
+    if (htmlEl instanceof HTMLInputElement || htmlEl instanceof HTMLTextAreaElement) {
+      text = htmlEl.placeholder || htmlEl.value || htmlEl.getAttribute('aria-label') || '';
+    } else {
+      text = htmlEl.textContent?.trim() || htmlEl.getAttribute('aria-label') || '';
+    }
+    text = text.slice(0, 50);
+
+    allElements.push({
+      id: idx + 1,
+      tagName: htmlEl.tagName,
+      type: (htmlEl as HTMLInputElement).type || undefined,
+      text: text,
+      selector: selector,
+      position: position,
+      distance: Math.round(distance),
+      bounds: {
+        x: Math.round(rect.left + scrollX),
+        y: Math.round(rect.top + scrollY),
+        width: Math.round(rect.width),
+        height: Math.round(rect.height),
+        centerX: Math.round(rect.left + rect.width / 2),
+        centerY: Math.round(rect.top + rect.height / 2)
+      },
+      attributes: {
+        id: htmlEl.id || undefined,
+        class: htmlEl.className && typeof htmlEl.className === 'string' ? htmlEl.className : undefined,
+        role: htmlEl.getAttribute('role') || undefined,
+        ariaLabel: htmlEl.getAttribute('aria-label') || undefined,
+        placeholder: (htmlEl as HTMLInputElement).placeholder || undefined,
+        href: (htmlEl as HTMLAnchorElement).href || undefined
+      }
+    });
+  });
+
+  // Calculate scrollability
+  const scrollableHeight = document.documentElement.scrollHeight;
+  const scrollableWidth = document.documentElement.scrollWidth;
+  const canScrollUp = scrollY > 0;
+  const canScrollDown = scrollY + viewportHeight < scrollableHeight;
+  const canScrollLeft = scrollX > 0;
+  const canScrollRight = scrollX + viewportWidth < scrollableWidth;
+
+  const elementsSummary = {
+    total: allElements.length,
+    visible: visibleCount,
+    above: aboveCount,
+    below: belowCount,
+    left: leftCount,
+    right: rightCount,
+    canScrollUp,
+    canScrollDown,
+    canScrollLeft,
+    canScrollRight,
+    scrollableHeight,
+    scrollableWidth
+  };
+
+  return { allElements, elementsSummary };
+}
+
 // Execute actions on the page
-function executePageAction(
+async function executePageAction(
   action: string, 
   target?: string, 
   value?: string, 
@@ -129,7 +483,7 @@ function executePageAction(
   key?: string,
   keys?: string[],
   destination?: { x: number; y: number }
-): any {
+): Promise<any> {
   try {
     switch (action) {
       case 'click':
@@ -140,6 +494,12 @@ function executePageAction(
             const rect = element.getBoundingClientRect();
             const clickX = rect.left + rect.width / 2;
             const clickY = rect.top + rect.height / 2;
+            
+            // SHOW RED AI CURSOR BEFORE CLICKING
+            showAICursorTemporarily(clickX, clickY, 1500);
+            
+            // Small delay to let user see the cursor
+            await new Promise(resolve => setTimeout(resolve, 300));
             
             ['mousedown', 'mouseup', 'click'].forEach(eventType => {
               const event = new MouseEvent(eventType, {
@@ -152,13 +512,18 @@ function executePageAction(
               element.dispatchEvent(event);
             });
             
-            // Visual feedback
+            // Visual feedback (blue circle)
             highlightElement(element, coordinates || { x: clickX, y: clickY });
             
             return { success: true, message: `Clicked element: ${selector || target}`, element: element.tagName };
           }
           return { success: false, message: `Element not found: ${selector || target}` };
         } else if (coordinates) {
+          // SHOW RED AI CURSOR BEFORE CLICKING
+          showAICursorTemporarily(coordinates.x, coordinates.y, 1500);
+          
+          // Small delay to let user see the cursor
+          await new Promise(resolve => setTimeout(resolve, 300));
 
           const element = document.elementFromPoint(coordinates.x, coordinates.y);
 
@@ -178,7 +543,7 @@ function executePageAction(
               element.dispatchEvent(event);
             });
 
-            // Visual feedback
+            // Visual feedback (blue circle)
             highlightElement(element, coordinates);
 
 
@@ -641,15 +1006,28 @@ function executePageAction(
 // HUMAN-IN-LOOP WATCH MODE (Phase 3 Task 13)
 // ============================================================================
 
-let watchModeActive = false;
-let watchModeClickHandler: ((event: MouseEvent) => void) | null = null;
+// Use window object to avoid redeclaration errors on script re-injection
+declare global {
+  interface Window {
+    __atlasWatchModeActive?: boolean;
+    __atlasWatchModeClickHandler?: ((event: MouseEvent) => void) | null;
+  }
+}
+
+// Initialize if not already set
+if (typeof window.__atlasWatchModeActive === 'undefined') {
+  window.__atlasWatchModeActive = false;
+}
+if (typeof window.__atlasWatchModeClickHandler === 'undefined') {
+  window.__atlasWatchModeClickHandler = null;
+}
 
 /**
  * Enable click watch mode - captures the next user click and reports details
  * Used when automation fails and we need human demonstration
  */
 function enableClickWatchMode() {
-  if (watchModeActive) {
+  if (window.__atlasWatchModeActive) {
     console.log('[Atlas Watch Mode] Already active');
     return;
   }
@@ -705,10 +1083,10 @@ function enableClickWatchMode() {
 
   document.body.appendChild(watchIndicator);
 
-  watchModeActive = true;
+  window.__atlasWatchModeActive = true;
 
   // Create click handler
-  watchModeClickHandler = (event: MouseEvent) => {
+  window.__atlasWatchModeClickHandler = (event: MouseEvent) => {
     event.preventDefault();
     event.stopPropagation();
 
@@ -758,7 +1136,7 @@ function enableClickWatchMode() {
   };
 
   // Add click listener with capture phase to intercept all clicks
-  document.addEventListener('click', watchModeClickHandler, true);
+  document.addEventListener('click', window.__atlasWatchModeClickHandler!, true);
 
   return {
     success: true,
@@ -770,18 +1148,18 @@ function enableClickWatchMode() {
  * Disable click watch mode
  */
 function disableClickWatchMode() {
-  if (!watchModeActive) {
+  if (!window.__atlasWatchModeActive) {
     return { success: true, message: 'Watch mode was not active' };
   }
 
   console.log('[Atlas Watch Mode] DISABLED');
 
-  if (watchModeClickHandler) {
-    document.removeEventListener('click', watchModeClickHandler, true);
-    watchModeClickHandler = null;
+  if (window.__atlasWatchModeClickHandler) {
+    document.removeEventListener('click', window.__atlasWatchModeClickHandler, true);
+    window.__atlasWatchModeClickHandler = null;
   }
 
-  watchModeActive = false;
+  window.__atlasWatchModeActive = false;
 
   // Remove indicator if it exists
   const indicator = document.getElementById('atlas-watch-mode-indicator');
@@ -845,6 +1223,42 @@ chrome.runtime.onMessage.addListener((request, _sender, sendResponse) => {
   if (request.type === 'DISABLE_WATCH_MODE') {
     const result = disableClickWatchMode();
     sendResponse(result);
+    return true;
+  }
+
+  if (request.type === 'SHOW_AUTOMATION_BORDER') {
+    showAutomationBorder();
+    sendResponse({ success: true });
+    return true;
+  }
+
+  if (request.type === 'HIDE_AUTOMATION_BORDER') {
+    hideAutomationBorder();
+    sendResponse({ success: true });
+    return true;
+  }
+
+  if (request.type === 'SHOW_AI_CURSOR') {
+    showAICursor(request.x, request.y);
+    sendResponse({ success: true });
+    return true;
+  }
+
+  if (request.type === 'HIDE_AI_CURSOR') {
+    hideAICursor();
+    sendResponse({ success: true });
+    return true;
+  }
+
+  if (request.type === 'HIDE_OVERLAYS_FOR_SCREENSHOT') {
+    hideAutomationOverlaysForScreenshot();
+    sendResponse({ success: true });
+    return true;
+  }
+
+  if (request.type === 'RESTORE_OVERLAYS') {
+    restoreAutomationOverlays();
+    sendResponse({ success: true });
     return true;
   }
 });

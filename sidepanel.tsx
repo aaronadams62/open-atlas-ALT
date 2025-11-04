@@ -3,11 +3,12 @@ import { useState, useEffect, useRef } from 'react';
 import { createRoot } from 'react-dom/client';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
-import type { Settings, MCPClient, Message } from './types';
+import type { Settings, MCPClient, Message, ContextUsage, ChatSession } from './types';
 import { GeminiResponseSchema } from './types';
 import { stepCountIs } from 'ai';
 import { streamWithLocalLLMBrowserTools } from './localBrowserTools';
 import { runAllTests, type TestResult } from './browserTests';
+import { estimateTokenUsage } from './browserToolsCommon';
 
 // Custom component to handle link clicks - opens in new tab
 const LinkComponent = ({ href, children }: { href?: string; children?: React.ReactNode }) => {
@@ -34,39 +35,107 @@ const LinkComponent = ({ href, children }: { href?: string; children?: React.Rea
 
 // Component to parse and display assistant messages with better formatting
 const MessageParser = ({ content }: { content: string }) => {
-  // Split message into logical sections - only on strong breaks (double newlines or numbered/bulleted lists)
-  const sections = content
-    .split(/\n\n+/)
-    .map((section) => section.trim())
-    .filter((section) => section.length > 0);
-
-  // If only one section or very short content, just return as-is
-  if (sections.length <= 1 || content.length < 150) {
-    return (
-      <ReactMarkdown remarkPlugins={[remarkGfm]} components={{ a: LinkComponent as any }}>
-        {content}
-      </ReactMarkdown>
-    );
-  }
-
-  // Display each section separately
+  // First, split by inline screenshots
+  const parts = content.split(/(\[INLINE_SCREENSHOT:.*?\])/);
+  
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
-      {sections.map((section, idx) => (
-        <div
-          key={idx}
-          style={{
-            padding: '10px 12px',
-            backgroundColor: '#2d2d2d',
-            borderLeft: '3px solid #4d4d4d',
-            borderRadius: '4px',
-          }}
-        >
-          <ReactMarkdown remarkPlugins={[remarkGfm]} components={{ a: LinkComponent as any }}>
-            {section}
-          </ReactMarkdown>
-        </div>
-      ))}
+    <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
+      {parts.map((part, idx) => {
+        // Check if this part is an inline screenshot
+        const screenshotMatch = part.match(/\[INLINE_SCREENSHOT:(.*?)\]/);
+        if (screenshotMatch) {
+          const screenshotUrl = screenshotMatch[1];
+          return (
+            <div key={idx} style={{ marginTop: '8px', marginBottom: '8px' }}>
+              <img
+                src={screenshotUrl}
+                alt="Screenshot"
+                onClick={() => {
+                  // Open in new tab
+                  const newTab = window.open();
+                  if (newTab) {
+                    newTab.document.write(`
+                      <html>
+                        <head>
+                          <title>Screenshot</title>
+                          <style>
+                            body { margin: 0; background: #000; display: flex; justify-content: center; align-items: center; min-height: 100vh; }
+                            img { max-width: 100%; max-height: 100vh; object-fit: contain; }
+                          </style>
+                        </head>
+                        <body><img src="${screenshotUrl}" alt="Screenshot" /></body>
+                      </html>
+                    `);
+                  }
+                }}
+                style={{
+                  maxWidth: '100%',
+                  border: '1px solid #444',
+                  borderRadius: '8px',
+                  cursor: 'pointer',
+                  transition: 'border-color 0.2s',
+                  display: 'block'
+                }}
+                onMouseEnter={(e) => {
+                  (e.target as HTMLImageElement).style.borderColor = '#888';
+                }}
+                onMouseLeave={(e) => {
+                  (e.target as HTMLImageElement).style.borderColor = '#444';
+                }}
+              />
+              <div style={{
+                fontSize: '11px',
+                color: '#6b7280',
+                marginTop: '4px',
+                fontStyle: 'italic',
+                textAlign: 'center'
+              }}>
+                🔍 Click to view full size
+              </div>
+            </div>
+          );
+        }
+        
+        // Regular text content - split into sections
+        if (!part.trim()) return null;
+        
+        const sections = part
+          .split(/\n\n+/)
+          .map((section) => section.trim())
+          .filter((section) => section.length > 0);
+
+        // If only one section or very short content, just return as-is
+        if (sections.length <= 1 || part.length < 150) {
+          return (
+            <div key={idx}>
+              <ReactMarkdown remarkPlugins={[remarkGfm]} components={{ a: LinkComponent as any }}>
+                {part}
+              </ReactMarkdown>
+            </div>
+          );
+        }
+
+        // Display each section separately
+        return (
+          <div key={idx} style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
+            {sections.map((section, secIdx) => (
+              <div
+                key={secIdx}
+                style={{
+                  padding: '10px 12px',
+                  backgroundColor: '#2d2d2d',
+                  borderLeft: '3px solid #4d4d4d',
+                  borderRadius: '4px',
+                }}
+              >
+                <ReactMarkdown remarkPlugins={[remarkGfm]} components={{ a: LinkComponent as any }}>
+                  {section}
+                </ReactMarkdown>
+              </div>
+            ))}
+          </div>
+        );
+      })}
     </div>
   );
 };
@@ -80,6 +149,8 @@ function ChatSidebar() {
   const [input, setInput] = useState('');
   const [isLoading, setIsLoading] = useState(false);
   const [browserToolsEnabled, setBrowserToolsEnabled] = useState(false);
+  const [currentSessionId, setCurrentSessionId] = useState<string>('');
+  const [sessions, setSessions] = useState<ChatSession[]>([]);
   const [showBrowserToolsWarning, setShowBrowserToolsWarning] = useState(false);
   const [isUserScrolled, setIsUserScrolled] = useState(false);
   const [viewportInfo, setViewportInfo] = useState<{
@@ -91,6 +162,7 @@ function ChatSidebar() {
   const [showTestPanel, setShowTestPanel] = useState(false);
   const [testResults, setTestResults] = useState<any[]>([]);
   const [isRunningTests, setIsRunningTests] = useState(false);
+  const [contextUsage, setContextUsage] = useState<ContextUsage | null>(null);
   const abortControllerRef = useRef<AbortController | null>(null);
   const testAbortControllerRef = useRef<AbortController | null>(null);
   const mcpClientRef = useRef<MCPClient | null>(null);
@@ -261,6 +333,20 @@ function ChatSidebar() {
       };
     }
   }, []);
+
+  // Load sessions on mount (after settings are loaded)
+  useEffect(() => {
+    if (settings) {
+      loadSessions();
+    }
+  }, [settings]);
+
+  // Auto-save current session whenever messages or browserToolsEnabled changes
+  useEffect(() => {
+    if (currentSessionId && messages.length > 0) {
+      saveCurrentSession();
+    }
+  }, [messages, browserToolsEnabled]);
 
   const openSettings = () => {
     chrome.runtime.openOptionsPage();
@@ -446,30 +532,182 @@ function ChatSidebar() {
     }
   };
 
-  const newChat = async () => {
-    // Clear messages
+  // ===== SESSION MANAGEMENT =====
+  
+  // Load all sessions from storage
+  const loadSessions = async () => {
+    try {
+      const result = await chrome.storage.local.get(['chatSessions', 'currentSessionId']);
+      const loadedSessions = result.chatSessions || [];
+      let sessionId = result.currentSessionId;
+
+      // If no sessions exist, create a new one
+      if (loadedSessions.length === 0) {
+        const newSession: ChatSession = {
+          id: Date.now().toString(),
+          title: 'New Chat',
+          messages: [],
+          createdAt: Date.now(),
+          updatedAt: Date.now(),
+          browserToolsEnabled: false,
+          settings: settings ? {
+            provider: settings.provider,
+            model: settings.model
+          } : undefined
+        };
+        sessionId = newSession.id;
+        loadedSessions.push(newSession);
+        await chrome.storage.local.set({ 
+          chatSessions: loadedSessions,
+          currentSessionId: sessionId
+        });
+      }
+
+      setSessions(loadedSessions);
+      
+      // Load current session
+      if (sessionId) {
+        const currentSession = loadedSessions.find((s: ChatSession) => s.id === sessionId);
+        if (currentSession) {
+          setCurrentSessionId(sessionId);
+          setMessages(currentSession.messages);
+          setBrowserToolsEnabled(currentSession.browserToolsEnabled);
+        }
+      }
+    } catch (error) {
+      console.error('Failed to load sessions:', error);
+    }
+  };
+
+  // Save current session
+  const saveCurrentSession = async () => {
+    if (!currentSessionId) return;
+
+    try {
+      const updatedSessions = sessions.map(s => {
+        if (s.id === currentSessionId) {
+          // Generate title from first user message if still "New Chat"
+          let title = s.title;
+          if (title === 'New Chat' && messages.length > 0) {
+            const firstUserMsg = messages.find(m => m.role === 'user');
+            if (firstUserMsg) {
+              title = firstUserMsg.content.slice(0, 50) + (firstUserMsg.content.length > 50 ? '...' : '');
+            }
+          }
+
+          return {
+            ...s,
+            title,
+            messages,
+            updatedAt: Date.now(),
+            browserToolsEnabled,
+            settings: settings ? {
+              provider: settings.provider,
+              model: settings.model
+            } : undefined
+          };
+        }
+        return s;
+      });
+
+      setSessions(updatedSessions);
+      await chrome.storage.local.set({ chatSessions: updatedSessions });
+    } catch (error) {
+      console.error('Failed to save session:', error);
+    }
+  };
+
+  // Create new session
+  const createNewSession = async () => {
+    const newSession: ChatSession = {
+      id: Date.now().toString(),
+      title: 'New Chat',
+      messages: [],
+      createdAt: Date.now(),
+      updatedAt: Date.now(),
+      browserToolsEnabled: false,
+      settings: settings ? {
+        provider: settings.provider,
+        model: settings.model
+      } : undefined
+    };
+
+    const updatedSessions = [...sessions, newSession];
+    setSessions(updatedSessions);
+    setCurrentSessionId(newSession.id);
     setMessages([]);
+    setBrowserToolsEnabled(false);
     setInput('');
     setShowBrowserToolsWarning(false);
-    
-    // Force close and clear ALL cached state
+
+    await chrome.storage.local.set({
+      chatSessions: updatedSessions,
+      currentSessionId: newSession.id
+    });
+
+    // Close MCP client if open
     if (mcpClientRef.current) {
       try {
         await mcpClientRef.current.close();
-        console.log('Closed previous MCP client');
-      } catch (error) {
-        console.error('Error closing MCP client:', error);
+      } catch (e) {
+        // Silent fail
+      }
+      mcpClientRef.current = null;
+      mcpToolsRef.current = null;
+    }
+  };
+
+  // Switch to a different session
+  const switchSession = async (sessionId: string) => {
+    const session = sessions.find(s => s.id === sessionId);
+    if (!session) return;
+
+    setCurrentSessionId(sessionId);
+    setMessages(session.messages);
+    setBrowserToolsEnabled(session.browserToolsEnabled);
+    setInput('');
+    setShowBrowserToolsWarning(false);
+
+    await chrome.storage.local.set({ currentSessionId: sessionId });
+
+    // Close MCP client when switching
+    if (mcpClientRef.current) {
+      try {
+        await mcpClientRef.current.close();
+      } catch (e) {
+        // Silent fail
+      }
+      mcpClientRef.current = null;
+      mcpToolsRef.current = null;
+    }
+  };
+
+  // Delete a session
+  const deleteSession = async (sessionId: string) => {
+    const updatedSessions = sessions.filter(s => s.id !== sessionId);
+    
+    // If deleting current session, switch to another or create new
+    if (sessionId === currentSessionId) {
+      if (updatedSessions.length > 0) {
+        await switchSession(updatedSessions[0].id);
+      } else {
+        await createNewSession();
+        return;
       }
     }
-    mcpClientRef.current = null;
-    mcpToolsRef.current = null;
-    
+
+    setSessions(updatedSessions);
+    await chrome.storage.local.set({ chatSessions: updatedSessions });
+  };
+
+  const newChat = async () => {
+    // Use session management to create new chat
+    await createNewSession();
     
     // Reinitialize Composio session if API key present
     if (settings?.composioApiKey) {
       try {
         const { initializeComposioToolRouter } = await import('./tools');
-        // Use unique, persistent user ID
         const toolRouterSession = await initializeComposioToolRouter(
           settings.composioApiKey
         );
@@ -480,8 +718,7 @@ function ChatSidebar() {
           composioToolRouterMcpUrl: toolRouterSession.toolRouterMcpUrl,
         });
         
-        console.log('New Composio session created');
-        console.log('Session ID:', toolRouterSession.sessionId);
+        console.log('New Composio session created:', toolRouterSession.sessionId);
       } catch (error) {
         console.error('Failed to create new Composio session:', error);
       }
@@ -1529,6 +1766,18 @@ GUIDELINES:
                 return updated;
               });
             },
+            (screenshot) => {
+              // Insert screenshot inline at current position
+              setMessages(prev => {
+                const updated = [...prev];
+                const lastMsg = updated[updated.length - 1];
+                if (lastMsg && lastMsg.role === 'assistant') {
+                  // Add a special marker that we'll parse later
+                  lastMsg.content += `\n\n[INLINE_SCREENSHOT:${screenshot}]\n\n`;
+                }
+                return updated;
+              });
+            },
             () => {
               // On complete
               setIsLoading(false);
@@ -1718,6 +1967,22 @@ GUIDELINES:
     }
   }, []);
 
+  // Calculate context usage whenever messages change
+  useEffect(() => {
+    if (messages.length > 0 && browserToolsEnabled && settings) {
+      const maxTokens = settings.maxContextTokens || 100000;
+      const usage = estimateTokenUsage(messages, maxTokens);
+      setContextUsage(usage);
+
+      // Warn at 95% usage
+      if (usage.percentage >= 95 && usage.percentage < 100) {
+        console.warn('[Browser Tools] Context window at 95% capacity!');
+      }
+    } else {
+      setContextUsage(null);
+    }
+  }, [messages, browserToolsEnabled, settings]);
+
   if (showSettings && !settings) {
     return (
       <div className="chat-container">
@@ -1793,6 +2058,33 @@ GUIDELINES:
               ? settings.provider === 'local' ? 'Local LLM' : settings.provider.charAt(0).toUpperCase() + settings.provider.slice(1)
               : 'Unknown')} · {browserToolsEnabled ? 'gemini-2.5-computer-use-preview-10-2025' : (settings?.model === 'auto' ? 'auto-detect' : settings?.model || 'No model')}
           </p>
+          
+          {/* Session dropdown */}
+          {sessions.length > 1 && (
+            <select
+              value={currentSessionId}
+              onChange={(e) => switchSession(e.target.value)}
+              style={{
+                marginTop: '8px',
+                padding: '4px 8px',
+                fontSize: '12px',
+                background: '#f7f7f8',
+                border: '1px solid #d9d9e3',
+                borderRadius: '6px',
+                cursor: 'pointer',
+                maxWidth: '200px',
+                overflow: 'hidden',
+                textOverflow: 'ellipsis'
+              }}
+              disabled={isLoading}
+            >
+              {sessions.map(session => (
+                <option key={session.id} value={session.id}>
+                  {session.title} ({new Date(session.updatedAt).toLocaleDateString()})
+                </option>
+              ))}
+            </select>
+          )}
         </div>
         <div style={{ display: 'flex', gap: '8px', alignItems: 'center' }}>
           <button
@@ -2025,70 +2317,89 @@ GUIDELINES:
               key={message.id}
               className={`message ${message.role}`}
             >
-              <div className="message-content">
-                {message.content ? (
-                  message.role === 'assistant' ? (
-                    <MessageParser content={message.content} />
+              <div style={{ display: 'flex', flexDirection: 'column', maxWidth: '80%' }}>
+                <div className="message-content">
+                  {message.content ? (
+                    message.role === 'assistant' ? (
+                      <MessageParser content={message.content} />
+                    ) : (
+                      message.content
+                    )
                   ) : (
-                    message.content
-                  )
-                ) : (
-                  isLoading && message.role === 'assistant' && (
-                    <div className="typing-indicator">
-                      <span></span>
-                      <span></span>
-                      <span></span>
-                    </div>
-                  )
-                )}
-              </div>
-
-              {/* Render screenshots if message has images */}
-              {message.images && message.images.length > 0 && (
-                <div className="message-screenshots">
-                  {message.images.map((imageUrl, index) => (
-                    <div key={`${message.id}-img-${index}`} className="screenshot-container">
-                      <img
-                        src={imageUrl}
-                        alt={`Screenshot ${index + 1}`}
-                        className={`screenshot ${message.expanded ? 'expanded' : 'thumbnail'}`}
-                        onClick={() => {
-                          // Toggle expand/collapse for this message
-                          setMessages(prevMessages =>
-                            prevMessages.map(msg =>
-                              msg.id === message.id
-                                ? { ...msg, expanded: !msg.expanded }
-                                : msg
-                            )
-                          );
-                        }}
-                        style={{
-                          cursor: 'pointer',
-                          maxWidth: message.expanded ? '100%' : '200px',
-                          maxHeight: message.expanded ? 'none' : '150px',
-                          objectFit: message.expanded ? 'contain' : 'cover',
-                          border: '1px solid #e5e7eb',
-                          borderRadius: '8px',
-                          marginTop: '8px',
-                          transition: 'all 0.3s ease'
-                        }}
-                      />
-                      <div style={{
-                        fontSize: '11px',
-                        color: '#6b7280',
-                        marginTop: '4px',
-                        fontStyle: 'italic'
-                      }}>
-                        {message.expanded ? '🔍 Click to minimize' : '🔍 Click to expand'}
+                    isLoading && message.role === 'assistant' && (
+                      <div className="typing-indicator">
+                        <span></span>
+                        <span></span>
+                        <span></span>
                       </div>
-                    </div>
-                  ))}
+                    )
+                  )}
                 </div>
-              )}
+              </div>
             </div>
           ))
         )}
       </div>
+
+      {/* Context Usage Progress Bar */}
+      {contextUsage && browserToolsEnabled && (
+        <div style={{
+          padding: '8px 16px',
+          background: '#1e1e1e',
+          borderTop: '1px solid #333',
+          borderBottom: '1px solid #333'
+        }}>
+          <div style={{
+            display: 'flex',
+            justifyContent: 'space-between',
+            alignItems: 'center',
+            marginBottom: '4px',
+            fontSize: '11px',
+            color: '#888'
+          }}>
+            <span>Context Usage</span>
+            <span>
+              {contextUsage.estimatedTokens.toLocaleString()} / {contextUsage.maxTokens.toLocaleString()} tokens
+            </span>
+          </div>
+          <div style={{
+            width: '100%',
+            height: '6px',
+            background: '#2d2d2d',
+            borderRadius: '3px',
+            overflow: 'hidden'
+          }}>
+            <div style={{
+              width: `${contextUsage.percentage}%`,
+              height: '100%',
+              background: contextUsage.percentage >= 95 ? '#F44336' :
+                          contextUsage.percentage >= 75 ? '#FFA726' :
+                          contextUsage.percentage >= 50 ? '#FDD835' :
+                          '#4CAF50',
+              transition: 'width 0.3s ease, background 0.3s ease'
+            }} />
+          </div>
+          <div style={{
+            fontSize: '10px',
+            color: '#666',
+            marginTop: '4px'
+          }}>
+            {Math.round(contextUsage.percentage)}% •
+            Text: {contextUsage.textTokens.toLocaleString()} •
+            Images: {contextUsage.imageTokens.toLocaleString()}
+          </div>
+          {contextUsage.percentage >= 95 && (
+            <div style={{
+              fontSize: '11px',
+              color: '#F44336',
+              marginTop: '4px',
+              fontWeight: 'bold'
+            }}>
+              ⚠️ Context window nearly full - consider starting a new chat
+            </div>
+          )}
+        </div>
+      )}
 
       <form className="input-form" onSubmit={handleSubmit}>
         <input

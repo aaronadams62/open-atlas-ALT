@@ -17,14 +17,30 @@ export async function captureScreenshot(): Promise<string> {
       }
 
       try {
+        // Hide automation overlays before screenshot (for clean AI vision)
+        await chrome.runtime.sendMessage({ type: 'HIDE_OVERLAYS_FOR_SCREENSHOT' }).catch(() => {
+          console.warn('[Browser Tools] Could not hide overlays for screenshot');
+        });
+        
+        // Brief delay to ensure overlays are hidden
+        await new Promise(r => setTimeout(r, 10));
+        
         const windowId = activeTab.windowId;
         const screenshot = await chrome.tabs.captureVisibleTab(windowId, {
           format: 'png',
           quality: 80
         });
+        
+        // Restore automation overlays immediately
+        await chrome.runtime.sendMessage({ type: 'RESTORE_OVERLAYS' }).catch(() => {
+          console.warn('[Browser Tools] Could not restore overlays after screenshot');
+        });
+        
         resolve(screenshot);
       } catch (error: any) {
         console.error('[Browser Tools] Screenshot capture failed:', error);
+        // Try to restore overlays even on error
+        await chrome.runtime.sendMessage({ type: 'RESTORE_OVERLAYS' }).catch(() => {});
         reject(error);
       }
     });
