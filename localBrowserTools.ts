@@ -2,7 +2,7 @@
 // Provides browser automation capabilities using local LLMs with vision and function calling
 // Supports OpenAI-compatible APIs (LM Studio, Ollama, vLLM, etc.)
 
-import type { Message, Settings, OpenAIToolCall, ViewportInfo } from './types';
+import type { Message, Settings, OpenAIToolCall, ViewportInfo, PageContext } from './types';
 import { BROWSER_TOOL_DEFINITIONS, getCanonicalFunctionName } from './browserToolDefinitions';
 import {
   captureScreenshot,
@@ -255,9 +255,12 @@ async function captureMarkedScreenshot(): Promise<{
   
   // Step 2: Query DOM for interactive elements
   let elements: InteractiveElement[] = [];
+  let devicePixelRatio = 1;
   try {
-    elements = await getInteractiveElements(tab.id);
-    logBrowserTools('info', `Found ${elements.length} interactive elements`);
+    const result = await getInteractiveElements(tab.id);
+    elements = result.elements;
+    devicePixelRatio = result.devicePixelRatio;
+    logBrowserTools('info', `Found ${elements.length} interactive elements (DPR: ${devicePixelRatio})`);
   } catch (error: any) {
     logBrowserTools('warn', `Could not get interactive elements: ${error.message}`);
     // Return unmarked screenshot as fallback
@@ -269,11 +272,11 @@ async function captureMarkedScreenshot(): Promise<{
     };
   }
 
-  // Step 3: Annotate screenshot with numbered markers
+  // Step 3: Annotate screenshot with numbered markers (with DPI scaling)
   let annotatedScreenshot = baseScreenshot;
   if (elements.length > 0) {
     try {
-      annotatedScreenshot = await annotateScreenshot(baseScreenshot, elements);
+      annotatedScreenshot = await annotateScreenshot(baseScreenshot, elements, devicePixelRatio);
       logBrowserTools('info', `Screenshot annotated with ${elements.length} element markers`);
     } catch (error: any) {
       logBrowserTools('warn', `Could not annotate screenshot: ${error.message}`);
@@ -302,19 +305,25 @@ export async function streamWithLocalLLMBrowserTools(
   messages: Message[],
   onChunk: (text: string) => void,
   onScreenshot: (screenshot: string) => void,
+  onAction: (action: any) => void,  // Improvement #3: Structured action callback
+  onConfirm: (action: string, params: any, pageUrl: string, screenshot?: string) => Promise<boolean>,  // Improvement #5: Sensitive action confirmation
   onComplete: () => void,
   onError: (error: string) => void,
   abortSignal?: AbortSignal
 ) {
-  const MAX_TURNS = 30;
+  // Auto-pilot mode settings (Improvement #4)
+  const autoPilotEnabled = settings.autoPilotEnabled || false;
+  const MAX_TURNS = autoPilotEnabled ? (settings.autoPilotMaxSteps || 10) : 30;
+  const autoPilotAutoRetry = settings.autoPilotAutoRetry !== false;
+
   let currentTurn = 0;
   const conversationHistory: any[] = [];
-  
+
   // Track element maps for each screenshot (for element-based interactions)
   let currentElementMap = new Map<number, InteractiveElement>();
 
   try {
-    logBrowserTools('info', 'Starting Local LLM Browser Tools session');
+    logBrowserTools('info', `Starting Local LLM Browser Tools session (Auto-pilot: ${autoPilotEnabled ? 'ON' : 'OFF'}, Max steps: ${MAX_TURNS})`);
 
     // Show automation border
     chrome.runtime.sendMessage({ type: 'SHOW_AUTOMATION_BORDER' }).catch(() => {
@@ -454,15 +463,50 @@ export async function streamWithLocalLLMBrowserTools(
           onChunk(`\n[Executing: ${actionDisplay}]\n`);
           logBrowserTools('info', `Executing ${actionDisplay}`);
 
-          // Check if action requires confirmation
+          // Track structured action data (Improvement #3)
+          const actionStartTime = Date.now();
+          const actionData: any = {
+            id: `action_${actionStartTime}`,
+            name: canonicalName,
+            params: args,
+            display: actionDisplay,
+            status: 'executing',
+            timestamp: actionStartTime,
+            retries: []
+          };
+          onAction(actionData);
+
+          // Check if action requires confirmation (Improvement #5)
           const pageContext = await getPageContext();
           if (requiresUserConfirmation(canonicalName, args, pageContext)) {
-            const confirmed = confirm(
-              `🔒 Confirm Action\n\nAction: ${actionDisplay}\nPage: ${pageContext.url}\n\n⚠️ This action requires confirmation.\n\nProceed?`
+            onChunk(`\n[⏸️ Waiting for user confirmation...]\n`);
+
+            // Capture screenshot for confirmation modal
+            let confirmScreenshot: string | undefined;
+            try {
+              confirmScreenshot = await captureScreenshot();
+            } catch (e) {
+              // Screenshot optional, continue without it
+            }
+
+            // Show dedicated confirmation modal
+            const confirmed = await onConfirm(
+              actionDisplay,
+              args,
+              pageContext.url,
+              confirmScreenshot
             );
 
             if (!confirmed) {
-              onChunk(`\n[Action cancelled by user]\n`);
+              onChunk(`\n[✗ Action cancelled by user]\n`);
+              logBrowserTools('info', 'Action cancelled by user');
+
+              // Update action as cancelled
+              actionData.status = 'failed';
+              actionData.error = 'Cancelled by user';
+              actionData.duration = Date.now() - actionStartTime;
+              onAction(actionData);
+
               toolResults.push({
                 role: 'tool',
                 tool_call_id: toolCall.id,
@@ -473,6 +517,9 @@ export async function streamWithLocalLLMBrowserTools(
               });
               continue;
             }
+
+            onChunk(`\n[✓ Action approved, proceeding...]\n`);
+            logBrowserTools('info', 'Action approved by user');
           }
 
           // Execute the tool with retry logic (Phase 3)
@@ -498,6 +545,12 @@ export async function streamWithLocalLLMBrowserTools(
                 onChunk(`✓ ${result.message || 'Success'}\n`);
                 finalResult = result;
 
+                // Update action status (Improvement #3)
+                actionData.status = 'success';
+                actionData.result = result;
+                actionData.duration = Date.now() - actionStartTime;
+                onAction(actionData);
+
                 toolResults.push({
                   role: 'tool',
                   tool_call_id: toolCall.id,
@@ -515,6 +568,13 @@ export async function streamWithLocalLLMBrowserTools(
                 // Action failed - handle based on retry count
                 const errorMsg = result.error || result.message || 'Action failed';
                 retryErrors.push(`Attempt ${retryCount}: ${errorMsg}`);
+
+                // Track retry attempt (Improvement #3)
+                actionData.retries.push({
+                  attempt: retryCount,
+                  error: errorMsg,
+                  timestamp: Date.now()
+                });
 
                 onChunk(`✗ ${errorMsg}\n`);
                 logBrowserTools('warn', `Attempt ${retryCount} failed: ${errorMsg}`);
@@ -582,6 +642,12 @@ Think step-by-step and explain your reasoning before making your next move.`;
                   // MAX_RETRIES reached - trigger human-in-loop (Phase 3 Task 13)
                   onChunk(`\n⚠️ Action failed after ${MAX_RETRIES} attempts.\n`);
                   logBrowserTools('error', `Action failed after ${MAX_RETRIES} attempts: ${retryErrors.join('; ')}`);
+
+                  // Update action as failed (Improvement #3)
+                  actionData.status = 'failed';
+                  actionData.duration = Date.now() - actionStartTime;
+                  actionData.error = `Failed after ${MAX_RETRIES} attempts`;
+                  onAction(actionData);
 
                   // Build comprehensive failure report
                   const failureReport: any = {

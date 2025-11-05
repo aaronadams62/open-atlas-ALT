@@ -430,19 +430,22 @@ export async function testVisionWithFunctionCalling(settings: Settings): Promise
     
     // Step 2: Get interactive elements from DOM (SAME MOMENT)
     let elements: InteractiveElement[] = [];
+    let devicePixelRatio = 1;
     try {
-      elements = await getInteractiveElements(newTab.id);
-      console.log(`🔍 [Test 4 SoM] Found ${elements.length} interactive elements`);
+      const result = await getInteractiveElements(newTab.id);
+      elements = result.elements;
+      devicePixelRatio = result.devicePixelRatio;
+      console.log(`🔍 [Test 4 SoM] Found ${elements.length} interactive elements (DPR: ${devicePixelRatio})`);
     } catch (error: any) {
       console.error('🔍 [Test 4 SoM] Failed to get elements:', error);
     }
 
-    // Step 3: Annotate screenshot with numbered markers
+    // Step 3: Annotate screenshot with numbered markers (with DPI scaling)
     let annotatedScreenshot = baseScreenshot;
     if (elements.length > 0) {
       try {
-        annotatedScreenshot = await annotateScreenshot(baseScreenshot, elements);
-        console.log('🔍 [Test 4 SoM] Screenshot annotated successfully');
+        annotatedScreenshot = await annotateScreenshot(baseScreenshot, elements, devicePixelRatio);
+        console.log('🔍 [Test 4 SoM] Screenshot annotated successfully with DPI scaling');
       } catch (error: any) {
         console.error('🔍 [Test 4 SoM] Failed to annotate screenshot:', error);
       }

@@ -1382,12 +1382,202 @@ After:  ✅ AI chose element #9 - Perfect hit, text typed successfully!
   - Console logging fully functional
   - Just needs download/export UI
 
+---
+
+## 🐛 CRITICAL BUGS DISCOVERED - November 4, 2025
+
+### Post-Implementation Code Review Findings
+
+After comprehensive codebase review, **4 critical bugs discovered** that block local LLM Browser Tools from functioning:
+
+### **Bug #1: EXECUTE_ACTION Parameter Mismatch** 🔴 **CRITICAL - BLOCKS ALL AUTOMATION**
+
+**Severity**: HIGH - Prevents ANY browser action from executing
+
+**Location**: `browserToolsCommon.ts` (line 61) → `background.ts` (lines 137-155)
+
+**Description**:
+- `browserToolsCommon.ts` sends: `{ type: 'EXECUTE_ACTION', action: actionName, params: params }`
+- `background.ts` expects: `{ type: 'EXECUTE_ACTION', action, target, selector, value, coordinates, ... }`
+- Background script looks for `request.selector`, `request.coordinates`, etc., but they're nested inside `request.params`
+- **Result**: All parameters are undefined, no actions execute (clicks, typing, scrolling, navigation)
+
+**Code Evidence**:
+```typescript
+// browserToolsCommon.ts:61-64
+const message = {
+  type: 'EXECUTE_ACTION',
+  action: actionName,
+  params: params  // ← Nested object
+};
+
+// background.ts:143-154
+const response = await chrome.tabs.sendMessage(tabs[0].id, {
+  type: 'EXECUTE_ACTION',
+  action: request.action,
+  selector: request.selector,      // ← Expects top-level
+  coordinates: request.coordinates, // ← Expects top-level
+  value: request.value,            // ← Expects top-level
+  // ... params are never accessed
+});
+```
+
+**Impact**:
+- ❌ `click({ x: 100, y: 200 })` → coordinates undefined → click fails
+- ❌ `type_text({ text: "hello" })` → text undefined → typing fails
+- ❌ `scroll({ direction: "down" })` → direction undefined → scroll fails
+- ❌ **Entire automation pipeline non-functional**
+
+**Fix Required**: Unpack `params` object in `browserToolsCommon.ts` before sending to background
+
+---
+
+### **Bug #2: Missing PageContext Import** 🔴 **CRITICAL - BREAKS COMPILATION**
+
+**Severity**: HIGH - TypeScript compilation fails
+
+**Location**: `localBrowserTools.ts` (line 151)
+
+**Description**:
+- Function `formatPageContextForLLM(context: PageContext)` uses `PageContext` type
+- `PageContext` is NOT imported from `types.ts`
+- With `strict` + `isolatedModules`, file fails to compile
+
+**Code Evidence**:
+```typescript
+// localBrowserTools.ts:5 - Current imports
+import type { Message, Settings, OpenAIToolCall, ViewportInfo } from './types';
+// ← PageContext missing!
+
+// localBrowserTools.ts:151
+function formatPageContextForLLM(context: PageContext): string {
+  // ← TypeScript error: Cannot find name 'PageContext'
+}
+```
+
+**Impact**:
+- ❌ `npm run build` fails with TypeScript error
+- ❌ Extension cannot be built or loaded
+- ❌ Development completely blocked
+
+**Fix Required**: Add `PageContext` to type imports from `types.ts`
+
+---
+
+### **Bug #3: Auto-Navigation Destroys User's Page** 🔴 **CRITICAL UX - DATA LOSS**
+
+**Severity**: HIGH - Severe UX regression, potential data loss
+
+**Location**: `background.ts` (lines 323-337)
+
+**Description**:
+- When screenshot requested on restricted URL (`chrome://`, `chrome-extension://`, `about:`), background script silently navigates user's active tab to `https://www.google.com`
+- Discards original page and any in-progress user work
+- No user confirmation or warning
+
+**Code Evidence**:
+```typescript
+// background.ts:323-337
+if (isRestricted(activeTab.url)) {
+  // Navigate to google.com automatically ← DESTROYS USER'S PAGE
+  if (activeTab.id) {
+    await chrome.tabs.update(activeTab.id, { url: 'https://www.google.com' });
+    await new Promise(resolve => setTimeout(resolve, 2000));
+    // ... take screenshot of Google instead
+  }
+}
+```
+
+**Impact**:
+- ❌ User on `chrome://extensions` → tab navigates to Google → extensions page lost
+- ❌ User on `chrome://settings` → tab navigates to Google → settings page lost
+- ❌ User filling form on restricted page → data lost, no undo
+- ❌ Extremely poor user experience
+
+**Fix Required**: Return error message instead of navigating, OR open new tab for screenshot
+
+---
+
+### **Bug #4: DPI Scaling Mismatch in DOM Marking** 🟡 **MEDIUM - VISUAL MISALIGNMENT**
+
+**Severity**: MEDIUM - Set-of-Marks annotations misaligned on HiDPI displays
+
+**Location**: `domMarking.ts` (lines 134-178)
+
+**Description**:
+- Canvas sized to screenshot's actual pixels (e.g., 2560x1440 @ 2x DPI)
+- Element rectangles drawn using CSS pixels (e.g., 1280x720)
+- On any display where `devicePixelRatio !== 1`, green boxes drift from actual elements
+- Makes numbered element system unreliable for Retina/4K users
+
+**Code Evidence**:
+```typescript
+// domMarking.ts:136-158
+canvas.width = img.width;   // ← Screenshot pixels (e.g., 2560x1440 @ 2x DPI)
+canvas.height = img.height;
+
+ctx.strokeRect(
+  el.rect.left,   // ← CSS pixels (e.g., 1280x720)
+  el.rect.top,
+  el.rect.width,
+  el.rect.height
+);
+// Result: Box drawn at (500, 300) when element is at (1000, 600) on screen
+```
+
+**Impact**:
+- ⚠️ On 2x displays: Boxes offset by 50%
+- ⚠️ On 3x displays: Boxes offset by 66%
+- ⚠️ Element numbering unreliable
+- ⚠️ LLM picks wrong element due to misaligned annotations
+
+**Fix Required**: Scale coordinates by `devicePixelRatio` when drawing on canvas
+
+---
+
+### Bug Fix Plan
+
+| Bug | Priority | Fix Time | Status |
+|-----|----------|----------|--------|
+| #1: Parameter mismatch | P0 | 5 minutes | ✅ **FIXED** |
+| #2: Missing import | P0 | 1 minute | ✅ **FIXED** |
+| #3: Auto-navigation | P0 | 5 minutes | ✅ **FIXED** |
+| #4: DPI scaling | P1 | 15 minutes | ✅ **FIXED** |
+
+**Status**: ✅ **ALL BUGS FIXED** - November 4, 2025
+
+**Fixes Applied**:
+1. **Bug #1**: `browserToolsCommon.ts:64` - Spread `params` object to top level using `...params`
+2. **Bug #2**: `localBrowserTools.ts:5` - Added `PageContext` to type imports
+3. **Bug #3**: `background.ts:325-330` - Return clear error message instead of navigating away
+4. **Bug #4**: `domMarking.ts:126-199` - Scale all coordinates by `devicePixelRatio` when drawing annotations
+
+**Build Result**: ✅ Successful - Extension rebuilt with all fixes (13.45s)
+
+**Testing Required**:
+- [ ] Verify clicks, typing, scrolling work correctly (Bug #1 fix)
+- [ ] Confirm extension builds without TypeScript errors (Bug #2 fix)
+- [ ] Test screenshot on restricted pages shows error instead of navigating (Bug #3 fix)
+- [ ] Test Set-of-Marks annotations on HiDPI displays (2x/3x) align correctly (Bug #4 fix)
+
+---
+
 ### Ready For:
+
+⚠️ **User Testing Required** - Critical bugs fixed, ready for validation:
 
 ✅ Production deployment with local LLMs (Qwen, LM Studio, Ollama)
 ✅ Real-world browser automation tasks
 ✅ Complex multi-step workflows
 ✅ Both Google Gemini and Local LLM providers
+✅ HiDPI/Retina display support (2x/3x DPI scaling)
 
-**Recommendation**: Deploy to users for real-world testing and feedback!
+**Status Update**: After discovering 4 critical bugs during code review, all issues have been fixed and extension rebuilt successfully. User testing needed to validate fixes before production deployment.
+
+**Changed Files** (Bug Fixes):
+- `browserToolsCommon.ts` - Fixed parameter passing
+- `localBrowserTools.ts` - Added missing import
+- `background.ts` - Fixed auto-navigation UX bug
+- `domMarking.ts` - Fixed DPI scaling for HiDPI displays
+- `browserTests.ts` - Updated for new DPI-aware API
 

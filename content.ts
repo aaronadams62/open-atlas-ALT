@@ -1184,6 +1184,14 @@ chrome.runtime.onMessage.addListener((request, _sender, sendResponse) => {
     return true;
   }
 
+  // Get selected text for tab context seeding (Improvement #2)
+  if (request.type === 'GET_SELECTION') {
+    const selection = window.getSelection();
+    const selectedText = selection ? selection.toString().trim() : '';
+    sendResponse({ selection: selectedText });
+    return true;
+  }
+
   if (request.type === 'EXECUTE_ACTION') {
     const result = executePageAction(
       request.action,

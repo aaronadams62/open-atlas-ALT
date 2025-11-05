@@ -9,6 +9,12 @@ import { stepCountIs } from 'ai';
 import { streamWithLocalLLMBrowserTools } from './localBrowserTools';
 import { runAllTests, type TestResult } from './browserTests';
 import { estimateTokenUsage } from './browserToolsCommon';
+import { ConfirmationModal } from './ConfirmationModal';
+import { ContextUsageBar } from './ContextUsageBar';
+import { LLMMetricsPanel } from './LLMMetricsPanel';
+import { ModelSelector } from './ModelSelector';
+import { useLLMMetrics } from './useLLMMetrics';
+import { CitationFormatter, type Citation } from './CitationFormatter';
 
 // Custom component to handle link clicks - opens in new tab
 const LinkComponent = ({ href, children }: { href?: string; children?: React.ReactNode }) => {
@@ -163,6 +169,16 @@ function ChatSidebar() {
   const [testResults, setTestResults] = useState<any[]>([]);
   const [isRunningTests, setIsRunningTests] = useState(false);
   const [contextUsage, setContextUsage] = useState<ContextUsage | null>(null);
+  const [confirmationRequest, setConfirmationRequest] = useState<{
+    action: string;
+    params: any;
+    pageUrl: string;
+    screenshot?: string;
+    resolve: (confirmed: boolean) => void;
+  } | null>(null);
+  const [sessionModel, setSessionModel] = useState<string>('auto'); // Per-session model override (Improvement #7)
+  const [isCheckingHealth, setIsCheckingHealth] = useState(false);
+  const { metrics, recordRequest, resetMetrics, checkEndpointHealth } = useLLMMetrics(); // Improvement #7
   const abortControllerRef = useRef<AbortController | null>(null);
   const testAbortControllerRef = useRef<AbortController | null>(null);
   const mcpClientRef = useRef<MCPClient | null>(null);
@@ -171,6 +187,14 @@ function ChatSidebar() {
   const settingsHashRef = useRef('');
   const mcpInitPromiseRef = useRef<Promise<void> | null>(null);
   const composioSessionRef = useRef<{ expiresAt: number } | null>(null);
+  const confirmationLogRef = useRef<Array<{
+    action: string;
+    params: any;
+    pageUrl: string;
+    timestamp: number;
+    approved: boolean;
+    screenshot?: string;
+  }>>([]);
 
   const executeTool = async (toolName: string, parameters: any, retryCount = 0): Promise<any> => {
     const MAX_RETRIES = 3;
@@ -1695,14 +1719,111 @@ GUIDELINES:
     }
   };
 
+  // Get active tab context for Browser Tools (Improvement #2)
+  const getActiveTabContext = async (): Promise<string> => {
+    try {
+      const tabInfo = await new Promise<{url: string, title: string}>((resolve) => {
+        chrome.runtime.sendMessage({ type: 'GET_TAB_INFO' }, (response) => {
+          resolve(response || { url: '', title: '' });
+        });
+      });
+
+      if (!tabInfo.url || tabInfo.url.startsWith('chrome://') || tabInfo.url.startsWith('chrome-extension://')) {
+        return ''; // Skip for internal pages
+      }
+
+      // Try to get selected text from page
+      let selectedText = '';
+      try {
+        const tabs = await chrome.tabs.query({ active: true, currentWindow: true });
+        if (tabs[0]?.id) {
+          const result = await chrome.tabs.sendMessage(tabs[0].id, { type: 'GET_SELECTION' });
+          selectedText = result?.selection || '';
+        }
+      } catch (e) {
+        // Selection not available, that's okay
+      }
+
+      // Format context string
+      let context = `\n\n[Page Context: ${tabInfo.title} - ${tabInfo.url}]`;
+      if (selectedText) {
+        context += `\n[Selected Text: "${selectedText.slice(0, 200)}${selectedText.length > 200 ? '...' : ''}"]`;
+      }
+      return context;
+    } catch (e) {
+      return ''; // Fail gracefully
+    }
+  };
+
+  // Confirmation callback for sensitive actions (Improvement #5)
+  const requestActionConfirmation = async (
+    action: string,
+    params: any,
+    pageUrl: string,
+    screenshot?: string
+  ): Promise<boolean> => {
+    return new Promise((resolve) => {
+      setConfirmationRequest({
+        action,
+        params,
+        pageUrl,
+        screenshot,
+        resolve
+      });
+    });
+  };
+
+  const handleConfirmAction = (approved: boolean) => {
+    if (confirmationRequest) {
+      // Log the decision
+      confirmationLogRef.current.push({
+        action: confirmationRequest.action,
+        params: confirmationRequest.params,
+        pageUrl: confirmationRequest.pageUrl,
+        timestamp: Date.now(),
+        approved,
+        screenshot: confirmationRequest.screenshot
+      });
+
+      // Resolve the promise
+      confirmationRequest.resolve(approved);
+
+      // Clear the request
+      setConfirmationRequest(null);
+    }
+  };
+
+  // Check endpoint health (Improvement #7)
+  const handleCheckHealth = async () => {
+    if (!settings?.localLLMEndpoint) return;
+
+    setIsCheckingHealth(true);
+    try {
+      await checkEndpointHealth(settings.localLLMEndpoint);
+    } catch (error) {
+      console.error('[Health Check] Failed:', error);
+    } finally {
+      setIsCheckingHealth(false);
+    }
+  };
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!input.trim() || isLoading || !settings) return;
 
+    // Automatically seed with tab context when Browser Tools enabled (Improvement #2)
+    let enhancedInput = input;
+    if (browserToolsEnabled) {
+      const tabContext = await getActiveTabContext();
+      if (tabContext) {
+        enhancedInput = input + tabContext;
+      }
+    }
+
     const userMessage: Message = {
       id: Date.now().toString(),
       role: 'user',
-      content: input,
+      content: enhancedInput,
     };
 
     const newMessages = [...messages, userMessage];
@@ -1778,6 +1899,27 @@ GUIDELINES:
                 return updated;
               });
             },
+            (action) => {
+              // Track structured action (Improvement #3)
+              setMessages(prev => {
+                const updated = [...prev];
+                const lastMsg = updated[updated.length - 1];
+                if (lastMsg && lastMsg.role === 'assistant') {
+                  if (!lastMsg.actions) {
+                    lastMsg.actions = [];
+                  }
+                  // Update existing action or add new one
+                  const existingIndex = lastMsg.actions.findIndex((a: any) => a.id === action.id);
+                  if (existingIndex >= 0) {
+                    lastMsg.actions[existingIndex] = action;
+                  } else {
+                    lastMsg.actions.push(action);
+                  }
+                }
+                return updated;
+              });
+            },
+            requestActionConfirmation, // Improvement #5: Dedicated sensitive-action modal
             () => {
               // On complete
               setIsLoading(false);
@@ -2335,6 +2477,69 @@ GUIDELINES:
                     )
                   )}
                 </div>
+
+                {/* Action Timeline (Improvement #3) */}
+                {message.role === 'assistant' && message.actions && message.actions.length > 0 && (
+                  <div style={{
+                    marginTop: '12px',
+                    padding: '12px',
+                    background: '#1a1a1a',
+                    borderRadius: '6px',
+                    border: '1px solid #333'
+                  }}>
+                    <div style={{
+                      fontSize: '11px',
+                      fontWeight: 'bold',
+                      color: '#888',
+                      marginBottom: '8px',
+                      textTransform: 'uppercase',
+                      letterSpacing: '0.5px'
+                    }}>
+                      🤖 Actions ({message.actions.length})
+                    </div>
+                    {message.actions.map((action: any, idx: number) => (
+                      <div key={action.id || idx} style={{
+                        marginBottom: idx < message.actions.length - 1 ? '8px' : 0,
+                        padding: '8px',
+                        background: '#252525',
+                        borderRadius: '4px',
+                        borderLeft: `3px solid ${
+                          action.status === 'success' ? '#4CAF50' :
+                          action.status === 'failed' ? '#F44336' :
+                          '#FFA726'
+                        }`
+                      }}>
+                        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '4px' }}>
+                          <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+                            <span style={{ fontSize: '14px' }}>
+                              {action.status === 'success' ? '✓' :
+                               action.status === 'failed' ? '✗' :
+                               '⏳'}
+                            </span>
+                            <span style={{ fontSize: '12px', fontWeight: '500', fontFamily: 'monospace' }}>
+                              {action.display}
+                            </span>
+                          </div>
+                          {action.duration && (
+                            <span style={{ fontSize: '10px', color: '#666' }}>
+                              {(action.duration / 1000).toFixed(2)}s
+                            </span>
+                          )}
+                        </div>
+                        {action.retries && action.retries.length > 0 && (
+                          <div style={{ fontSize: '10px', color: '#888', marginTop: '4px' }}>
+                            {action.retries.length} {action.retries.length === 1 ? 'retry' : 'retries'}
+                          </div>
+                        )}
+                        {action.error && (
+                          <div style={{ fontSize: '11px', color: '#F44336', marginTop: '4px', fontFamily: 'monospace' }}>
+                            {action.error}
+                          </div>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                )}
               </div>
             </div>
           ))
@@ -2343,62 +2548,23 @@ GUIDELINES:
 
       {/* Context Usage Progress Bar */}
       {contextUsage && browserToolsEnabled && (
-        <div style={{
-          padding: '8px 16px',
-          background: '#1e1e1e',
-          borderTop: '1px solid #333',
-          borderBottom: '1px solid #333'
-        }}>
-          <div style={{
-            display: 'flex',
-            justifyContent: 'space-between',
-            alignItems: 'center',
-            marginBottom: '4px',
-            fontSize: '11px',
-            color: '#888'
-          }}>
-            <span>Context Usage</span>
-            <span>
-              {contextUsage.estimatedTokens.toLocaleString()} / {contextUsage.maxTokens.toLocaleString()} tokens
-            </span>
-          </div>
-          <div style={{
-            width: '100%',
-            height: '6px',
-            background: '#2d2d2d',
-            borderRadius: '3px',
-            overflow: 'hidden'
-          }}>
-            <div style={{
-              width: `${contextUsage.percentage}%`,
-              height: '100%',
-              background: contextUsage.percentage >= 95 ? '#F44336' :
-                          contextUsage.percentage >= 75 ? '#FFA726' :
-                          contextUsage.percentage >= 50 ? '#FDD835' :
-                          '#4CAF50',
-              transition: 'width 0.3s ease, background 0.3s ease'
-            }} />
-          </div>
-          <div style={{
-            fontSize: '10px',
-            color: '#666',
-            marginTop: '4px'
-          }}>
-            {Math.round(contextUsage.percentage)}% •
-            Text: {contextUsage.textTokens.toLocaleString()} •
-            Images: {contextUsage.imageTokens.toLocaleString()}
-          </div>
-          {contextUsage.percentage >= 95 && (
-            <div style={{
-              fontSize: '11px',
-              color: '#F44336',
-              marginTop: '4px',
-              fontWeight: 'bold'
-            }}>
-              ⚠️ Context window nearly full - consider starting a new chat
-            </div>
-          )}
-        </div>
+        <ContextUsageBar contextUsage={contextUsage} />
+      )}
+
+      {/* LLM Health Metrics (Improvement #7) */}
+      {settings?.provider === 'local' && browserToolsEnabled && (
+        <>
+          <LLMMetricsPanel
+            metrics={metrics}
+            onCheckHealth={handleCheckHealth}
+            isChecking={isCheckingHealth}
+          />
+          <ModelSelector
+            currentModel={sessionModel}
+            onModelChange={setSessionModel}
+            disabled={isLoading}
+          />
+        </>
       )}
 
       <form className="input-form" onSubmit={handleSubmit}>
@@ -2429,6 +2595,18 @@ GUIDELINES:
         )}
       </form>
       <div ref={messagesEndRef} />
+
+      {/* Sensitive Action Confirmation Modal (Improvement #5) */}
+      {confirmationRequest && (
+        <ConfirmationModal
+          action={confirmationRequest.action}
+          params={confirmationRequest.params}
+          pageUrl={confirmationRequest.pageUrl}
+          screenshot={confirmationRequest.screenshot}
+          onApprove={() => handleConfirmAction(true)}
+          onCancel={() => handleConfirmAction(false)}
+        />
+      )}
     </div>
   );
 }

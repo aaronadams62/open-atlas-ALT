@@ -284,12 +284,12 @@ chrome.runtime.onMessage.addListener((request, _sender, sendResponse) => {
       try {
 
         // Define restricted protocols (but allow regular web pages)
-        const restrictedProtocols = ['chrome://', 'chrome-extension://', 'edge://', 'about:', 'devtools://'];
+        const restrictedProtocols = ['chrome://', 'chrome-extension://', 'edge://', 'about:', 'devtools://', 'file://'];
         const isRestricted = (url: string | undefined) => {
           if (!url) return true;
           // Allow http:// and https:// pages (including google.com)
           if (url.startsWith('http://') || url.startsWith('https://')) return false;
-          // Block internal browser pages
+          // Block internal browser pages and local file access
           return restrictedProtocols.some(protocol => url.startsWith(protocol));
         };
 
@@ -322,25 +322,12 @@ chrome.runtime.onMessage.addListener((request, _sender, sendResponse) => {
 
         // Check if the current tab is restricted
         if (isRestricted(activeTab.url)) {
-          // Navigate to google.com automatically
-          if (activeTab.id) {
-            await chrome.tabs.update(activeTab.id, { url: 'https://www.google.com' });
-
-            // Wait for the page to load
-            await new Promise(resolve => setTimeout(resolve, 2000));
-
-            // Get the updated tab
-            const updatedTab = await chrome.tabs.get(activeTab.id);
-
-            // Update activeTab reference
-            activeTab = updatedTab;
-          } else {
-            sendResponse({
-              success: false,
-              error: 'Cannot navigate from restricted page'
-            });
-            return;
-          }
+          // Cannot take screenshots of restricted pages - return error instead of navigating
+          sendResponse({
+            success: false,
+            error: `Cannot capture screenshot of restricted page: ${activeTab.url}\n\nRestricted URLs include chrome://, chrome-extension://, about:, edge://, and file:// pages.\n\nPlease navigate to a regular webpage (e.g., https://google.com) to use Browser Tools.`
+          });
+          return;
         }
 
 

@@ -38,9 +38,9 @@ export interface InteractiveElement {
 
 /**
  * Query DOM for all interactive elements
- * Returns elements with their bounds and metadata
+ * Returns elements with their bounds and metadata, plus devicePixelRatio
  */
-export async function getInteractiveElements(tabId: number): Promise<InteractiveElement[]> {
+export async function getInteractiveElements(tabId: number): Promise<{ elements: InteractiveElement[], devicePixelRatio: number }> {
   const results = await chrome.scripting.executeScript({
     target: { tabId },
     func: () => {
@@ -112,31 +112,38 @@ export async function getInteractiveElements(tabId: number): Promise<Interactive
         });
       });
 
-      return interactiveElements;
+      return {
+        elements: interactiveElements,
+        devicePixelRatio: window.devicePixelRatio || 1
+      };
     }
   });
 
-  return results[0]?.result || [];
+  return results[0]?.result || { elements: [], devicePixelRatio: 1 };
 }
 
 /**
  * Annotate screenshot with numbered markers for each interactive element
  * Draws green boxes with element numbers
+ * @param screenshotDataUrl - Base64 encoded screenshot
+ * @param elements - Interactive elements with CSS pixel coordinates
+ * @param devicePixelRatio - Device pixel ratio for coordinate scaling (default: 1)
  */
 export async function annotateScreenshot(
   screenshotDataUrl: string,
-  elements: InteractiveElement[]
+  elements: InteractiveElement[],
+  devicePixelRatio: number = 1
 ): Promise<string> {
   return new Promise((resolve, reject) => {
     const img = new Image();
-    
+
     img.onload = () => {
       try {
         const canvas = document.createElement('canvas');
         canvas.width = img.width;
         canvas.height = img.height;
         const ctx = canvas.getContext('2d');
-        
+
         if (!ctx) {
           reject(new Error('Could not get canvas context'));
           return;
@@ -145,30 +152,37 @@ export async function annotateScreenshot(
         // Draw original screenshot
         ctx.drawImage(img, 0, 0);
 
-        // Draw markers for each element
+        // Draw markers for each element (scale coordinates by devicePixelRatio)
         elements.forEach(el => {
+          // Scale CSS pixels to match screenshot's native resolution
+          const scale = devicePixelRatio;
+          const scaledLeft = el.rect.left * scale;
+          const scaledTop = el.rect.top * scale;
+          const scaledWidth = el.rect.width * scale;
+          const scaledHeight = el.rect.height * scale;
+
           // Draw box around element (green)
           ctx.strokeStyle = '#00FF00';
-          ctx.lineWidth = 2;
+          ctx.lineWidth = 2 * scale;
           ctx.strokeRect(
-            el.rect.left,
-            el.rect.top,
-            el.rect.width,
-            el.rect.height
+            scaledLeft,
+            scaledTop,
+            scaledWidth,
+            scaledHeight
           );
 
           // Draw numbered label background (green rectangle)
-          const labelWidth = 45;
-          const labelHeight = 22;
-          const labelX = el.rect.left;
-          const labelY = Math.max(el.rect.top - labelHeight, 0); // Don't go off-screen
+          const labelWidth = 45 * scale;
+          const labelHeight = 22 * scale;
+          const labelX = scaledLeft;
+          const labelY = Math.max(scaledTop - labelHeight, 0); // Don't go off-screen
 
           ctx.fillStyle = '#00FF00';
           ctx.fillRect(labelX, labelY, labelWidth, labelHeight);
 
           // Draw element number (black text)
           ctx.fillStyle = '#000000';
-          ctx.font = 'bold 14px Arial';
+          ctx.font = `bold ${14 * scale}px Arial`;
           ctx.textAlign = 'center';
           ctx.textBaseline = 'middle';
           ctx.fillText(
@@ -180,7 +194,7 @@ export async function annotateScreenshot(
           // Draw center dot (green)
           ctx.fillStyle = '#00FF00';
           ctx.beginPath();
-          ctx.arc(el.rect.centerX, el.rect.centerY, 3, 0, 2 * Math.PI);
+          ctx.arc(el.rect.centerX * scale, el.rect.centerY * scale, 3 * scale, 0, 2 * Math.PI);
           ctx.fill();
         });
 

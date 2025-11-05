@@ -11,6 +11,10 @@ export interface Settings {
   composioApiKey?: string;
   localLLMEndpoint?: string; // URL for local LLM endpoint (e.g., http://localhost:1234/v1/chat/completions)
   maxContextTokens?: number; // Maximum context window size (default: 100000, adjust based on your model)
+  // Auto-pilot mode settings (Improvement #4)
+  autoPilotEnabled?: boolean; // Enable auto-pilot mode for background execution
+  autoPilotMaxSteps?: number; // Max steps to run automatically (default: 10)
+  autoPilotAutoRetry?: boolean; // Automatically retry failed actions (default: true)
 }
 
 export interface ComposioSession {

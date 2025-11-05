@@ -827,6 +827,54 @@ INSTRUCTIONS:
           </div>
         )}
 
+        {/* Auto-Pilot Mode Settings (Improvement #4) */}
+        {settings.provider === 'local' && (
+          <div className="setting-group">
+            <label style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+              <input
+                type="checkbox"
+                checked={settings.autoPilotEnabled || false}
+                onChange={(e) => setSettings({ ...settings, autoPilotEnabled: e.target.checked })}
+                style={{ width: 'auto', margin: 0 }}
+              />
+              Auto-Pilot Mode (Experimental)
+            </label>
+            <p className="help-text">
+              Run Browser Tools in the background with automatic retry and continuation.
+            </p>
+
+            {settings.autoPilotEnabled && (
+              <div style={{ marginTop: '12px', paddingLeft: '24px' }}>
+                <div style={{ marginBottom: '12px' }}>
+                  <label style={{ fontSize: '13px', color: '#888' }}>Max Steps</label>
+                  <input
+                    type="number"
+                    value={settings.autoPilotMaxSteps || 10}
+                    onChange={(e) => setSettings({ ...settings, autoPilotMaxSteps: parseInt(e.target.value) || 10 })}
+                    placeholder="10"
+                    className="api-key-input"
+                    min="1"
+                    max="50"
+                    style={{ marginTop: '4px' }}
+                  />
+                  <p className="help-text">Maximum number of actions to execute automatically.</p>
+                </div>
+
+                <label style={{ display: 'flex', alignItems: 'center', gap: '8px', fontSize: '13px' }}>
+                  <input
+                    type="checkbox"
+                    checked={settings.autoPilotAutoRetry !== false}
+                    onChange={(e) => setSettings({ ...settings, autoPilotAutoRetry: e.target.checked })}
+                    style={{ width: 'auto', margin: 0 }}
+                  />
+                  Auto-retry failed actions
+                </label>
+                <p className="help-text">Automatically retry failed actions without user intervention.</p>
+              </div>
+            )}
+          </div>
+        )}
+
         {settings.provider === 'google' && (
           <div className="setting-group">
             <label>Model</label>

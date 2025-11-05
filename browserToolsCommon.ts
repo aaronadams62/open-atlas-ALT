@@ -61,7 +61,7 @@ export async function executeToolAction(
     const message = {
       type: 'EXECUTE_ACTION',
       action: actionName,
-      params: params
+      ...params  // Spread params to top level for background.ts compatibility
     };
 
     chrome.runtime.sendMessage(message, (response) => {
