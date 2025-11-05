@@ -15,6 +15,7 @@ import { LLMMetricsPanel } from './LLMMetricsPanel';
 import { ModelSelector } from './ModelSelector';
 import { useLLMMetrics } from './useLLMMetrics';
 import { CitationFormatter, type Citation } from './CitationFormatter';
+import { QuickActions, type QuickAction } from './QuickActions';
 
 // Custom component to handle link clicks - opens in new tab
 const LinkComponent = ({ href, children }: { href?: string; children?: React.ReactNode }) => {
@@ -145,6 +146,19 @@ const MessageParser = ({ content }: { content: string }) => {
     </div>
   );
 };
+
+// ============================================================================
+// START OF HARPA-INSPIRED FEATURES
+// ============================================================================
+// This section includes features inspired by HARPA AI:
+// - Quick Actions panel (command launcher with one-click tasks)
+// - Keyboard shortcuts and command palette (Alt+A, Alt+V, / commands)
+// - Command templates with variable injection ({{page}}, {{text}}, etc.)
+// - Drag-and-drop attachments (images/PDFs)
+// - Automate tab for recurring jobs and scheduled tasks
+// - Multi-provider model switcher UI
+// See harpa-comparison.md for detailed feature comparison and roadmap
+// ============================================================================
 
 function ChatSidebar() {
   const messagesEndRef = useRef<HTMLDivElement>(null);
@@ -1807,6 +1821,22 @@ GUIDELINES:
     }
   };
 
+  // Handle quick action click
+  const handleQuickAction = (action: QuickAction) => {
+    if (isLoading || !settings) return;
+
+    // Set the input to the action's prompt
+    setInput(action.prompt);
+
+    // Auto-submit after a brief delay to show the prompt
+    setTimeout(() => {
+      const form = document.querySelector('.input-form') as HTMLFormElement;
+      if (form) {
+        form.requestSubmit();
+      }
+    }, 100);
+  };
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!input.trim() || isLoading || !settings) return;
@@ -2449,10 +2479,10 @@ GUIDELINES:
 
       <div className="messages-container" ref={messagesContainerRef}>
         {messages.length === 0 ? (
-          <div className="welcome-message">
-            <h2>How can I help you today?</h2>
-            <p>I'm Atlas, your AI assistant. I can help you browse the web, analyze content, and perform various tasks.</p>
-          </div>
+          <QuickActions
+            onActionClick={handleQuickAction}
+            browserToolsEnabled={browserToolsEnabled}
+          />
         ) : (
           messages.map((message) => (
             <div
