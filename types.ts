@@ -15,6 +15,8 @@ export interface Settings {
   autoPilotEnabled?: boolean; // Enable auto-pilot mode for background execution
   autoPilotMaxSteps?: number; // Max steps to run automatically (default: 10)
   autoPilotAutoRetry?: boolean; // Automatically retry failed actions (default: true)
+  // Cursor visibility settings
+  persistAICursor?: boolean; // Keep AI cursor visible continuously (default: false, auto-hide after 1.5s)
 }
 
 export interface ComposioSession {
@@ -261,6 +263,15 @@ export interface ContextUsage {
   percentage: number;
   textTokens: number;
   imageTokens: number;
+  // Actual token counts from LM Studio (when available)
+  actualTokens?: {
+    promptTokens: number;
+    completionTokens: number;
+    totalTokens: number;
+  };
+  // Token counting method and model info
+  countingMethod?: 'tokenizer' | 'heuristic' | 'server';
+  modelType?: 'gpt' | 'llama' | 'mistral' | 'qwen' | 'gemini' | 'unknown';
 }
 
 /**

@@ -9,6 +9,7 @@ import { stepCountIs } from 'ai';
 import { streamWithLocalLLMBrowserTools } from './localBrowserTools';
 import { runAllTests, type TestResult } from './browserTests';
 import { estimateTokenUsage } from './browserToolsCommon';
+import { detectModelType } from './tokenCounter';
 import { ConfirmationModal } from './ConfirmationModal';
 import { ContextUsageBar } from './ContextUsageBar';
 import { LLMMetricsPanel } from './LLMMetricsPanel';
@@ -16,6 +17,10 @@ import { ModelSelector } from './ModelSelector';
 import { useLLMMetrics } from './useLLMMetrics';
 import { CitationFormatter, type Citation } from './CitationFormatter';
 import { QuickActions, type QuickAction } from './QuickActions';
+import { CommandPalette, type Command } from './CommandPalette';
+import { TemplateManager } from './TemplateManager';
+import { AutomateTab, type AutomationJob } from './AutomateTab';
+import { FileAttachmentsInline, type AttachedFile } from './FileAttachmentsInline';
 
 // Custom component to handle link clicks - opens in new tab
 const LinkComponent = ({ href, children }: { href?: string; children?: React.ReactNode }) => {
@@ -183,6 +188,11 @@ function ChatSidebar() {
   const [testResults, setTestResults] = useState<any[]>([]);
   const [isRunningTests, setIsRunningTests] = useState(false);
   const [contextUsage, setContextUsage] = useState<ContextUsage | null>(null);
+  const [actualTokenUsage, setActualTokenUsage] = useState<{
+    promptTokens: number;
+    completionTokens: number;
+    totalTokens: number;
+  } | null>(null);
   const [confirmationRequest, setConfirmationRequest] = useState<{
     action: string;
     params: any;
@@ -192,7 +202,11 @@ function ChatSidebar() {
   } | null>(null);
   const [sessionModel, setSessionModel] = useState<string>('auto'); // Per-session model override (Improvement #7)
   const [isCheckingHealth, setIsCheckingHealth] = useState(false);
-  const { metrics, recordRequest, resetMetrics, checkEndpointHealth } = useLLMMetrics(); // Improvement #7
+  const [showCommandPalette, setShowCommandPalette] = useState(false); // Command palette state
+  const [showTemplateManager, setShowTemplateManager] = useState(false); // Template manager state
+  const [activeTab, setActiveTab] = useState<'chat' | 'automate'>('chat'); // Tab state (chat vs automate)
+  const [attachments, setAttachments] = useState<AttachedFile[]>([]); // File attachments state
+  const { metrics, recordRequest, resetMetrics, checkEndpointHealth} = useLLMMetrics(); // Improvement #7
   const abortControllerRef = useRef<AbortController | null>(null);
   const testAbortControllerRef = useRef<AbortController | null>(null);
   const mcpClientRef = useRef<MCPClient | null>(null);
@@ -385,6 +399,51 @@ function ChatSidebar() {
       saveCurrentSession();
     }
   }, [messages, browserToolsEnabled]);
+
+  // Listen for keyboard commands from background
+  useEffect(() => {
+    const handleKeyboardCommand = (message: any) => {
+      if (message.type === 'KEYBOARD_COMMAND') {
+        console.log('[Sidepanel] Keyboard command received:', message.command);
+
+        switch (message.command) {
+          case 'command-palette':
+            setShowCommandPalette(true);
+            break;
+          case 'quick-screenshot':
+            handleQuickAction({
+              id: 'screenshot',
+              title: 'Capture View',
+              description: 'Take a screenshot',
+              icon: '📸',
+              prompt: 'Take a screenshot of the current page',
+              requiresBrowserTools: true
+            });
+            break;
+          case 'toggle-browser-tools':
+            setBrowserToolsEnabled(prev => !prev);
+            break;
+        }
+      }
+    };
+
+    chrome.runtime.onMessage.addListener(handleKeyboardCommand);
+
+    // Also listen for Alt+K directly in the sidepanel
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.altKey && e.key === 'k') {
+        e.preventDefault();
+        setShowCommandPalette(true);
+      }
+    };
+
+    window.addEventListener('keydown', handleKeyDown);
+
+    return () => {
+      chrome.runtime.onMessage.removeListener(handleKeyboardCommand);
+      window.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [browserToolsEnabled]);
 
   const openSettings = () => {
     chrome.runtime.openOptionsPage();
@@ -677,6 +736,7 @@ function ChatSidebar() {
     setBrowserToolsEnabled(false);
     setInput('');
     setShowBrowserToolsWarning(false);
+    setActualTokenUsage(null); // Reset token usage for new session
 
     await chrome.storage.local.set({
       chatSessions: updatedSessions,
@@ -705,6 +765,7 @@ function ChatSidebar() {
     setBrowserToolsEnabled(session.browserToolsEnabled);
     setInput('');
     setShowBrowserToolsWarning(false);
+    setActualTokenUsage(null); // Reset token usage when switching sessions
 
     await chrome.storage.local.set({ currentSessionId: sessionId });
 
@@ -722,8 +783,20 @@ function ChatSidebar() {
 
   // Delete a session
   const deleteSession = async (sessionId: string) => {
+    // Don't allow deleting the last session
+    if (sessions.length <= 1) {
+      return;
+    }
+
+    const session = sessions.find(s => s.id === sessionId);
+    if (!session) return;
+
+    // Confirm deletion
+    const confirmed = confirm(`Delete chat "${session.title}"?\n\nThis action cannot be undone.`);
+    if (!confirmed) return;
+
     const updatedSessions = sessions.filter(s => s.id !== sessionId);
-    
+
     // If deleting current session, switch to another or create new
     if (sessionId === currentSessionId) {
       if (updatedSessions.length > 0) {
@@ -741,6 +814,9 @@ function ChatSidebar() {
   const newChat = async () => {
     // Use session management to create new chat
     await createNewSession();
+    
+    // Reset actual token usage for new chat
+    setActualTokenUsage(null);
     
     // Reinitialize Composio session if API key present
     if (settings?.composioApiKey) {
@@ -1619,6 +1695,17 @@ GUIDELINES:
                 return updated;
               });
             }
+
+            // Extract token usage if available (usually in final chunk)
+            if (data.usage) {
+              const usage = {
+                promptTokens: data.usage.prompt_tokens || 0,
+                completionTokens: data.usage.completion_tokens || 0,
+                totalTokens: data.usage.total_tokens || (data.usage.prompt_tokens + data.usage.completion_tokens) || 0
+              };
+              setActualTokenUsage(usage);
+              console.log('[Local LLM] Token usage:', usage);
+            }
           } catch (e) {
             // Skip invalid JSON
             console.warn('⚠️ [Local LLM] Failed to parse SSE data:', jsonStr, e);
@@ -1725,6 +1812,17 @@ GUIDELINES:
               }
               return updated;
             });
+          }
+
+          // Extract token usage from Google's usageMetadata
+          if (json.usageMetadata) {
+            const usage = {
+              promptTokens: json.usageMetadata.promptTokenCount || 0,
+              completionTokens: json.usageMetadata.candidatesTokenCount || 0,
+              totalTokens: json.usageMetadata.totalTokenCount || 0
+            };
+            setActualTokenUsage(usage);
+            console.log('[Google] Token usage:', usage);
           }
         } catch (e) {
           // Skip invalid JSON (expected for formatted responses)
@@ -1837,9 +1935,34 @@ GUIDELINES:
     }, 100);
   };
 
+  // Handle running automation job
+  const handleRunAutomationJob = (job: AutomationJob) => {
+    if (isLoading || !settings) return;
+
+    // Switch to chat tab
+    setActiveTab('chat');
+
+    // Enable browser tools if required by the job
+    if (job.requiresBrowserTools && !browserToolsEnabled) {
+      setBrowserToolsEnabled(true);
+    }
+
+    // Set the input to the job's prompt
+    setInput(job.prompt);
+
+    // Auto-submit after a brief delay
+    setTimeout(() => {
+      const form = document.querySelector('.input-form') as HTMLFormElement;
+      if (form) {
+        form.requestSubmit();
+      }
+    }, 100);
+  };
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!input.trim() || isLoading || !settings) return;
+    // Allow submission if there's input or attachments
+    if ((!input.trim() && attachments.length === 0) || isLoading || !settings) return;
 
     // Automatically seed with tab context when Browser Tools enabled (Improvement #2)
     let enhancedInput = input;
@@ -1847,6 +1970,25 @@ GUIDELINES:
       const tabContext = await getActiveTabContext();
       if (tabContext) {
         enhancedInput = input + tabContext;
+      }
+    }
+
+    // Include file attachments in the message content
+    if (attachments.length > 0) {
+      enhancedInput += '\n\n[Attached Files]\n';
+      for (const file of attachments) {
+        if (file.type.startsWith('image/')) {
+          // For images, include as base64 data URL
+          enhancedInput += `\n![${file.name}](${file.dataUrl})\n`;
+        } else if (file.type.startsWith('text/') || file.name.endsWith('.md') || file.name.endsWith('.txt') || file.name.endsWith('.json')) {
+          // For text files, extract text content from data URL
+          const base64Data = file.dataUrl.split(',')[1];
+          const textContent = atob(base64Data);
+          enhancedInput += `\n**File: ${file.name}**\n\`\`\`\n${textContent}\n\`\`\`\n`;
+        } else if (file.type === 'application/pdf') {
+          // For PDFs, just mention the file
+          enhancedInput += `\n**PDF: ${file.name}** (${(file.size / 1024).toFixed(1)} KB)\n`;
+        }
       }
     }
 
@@ -1859,6 +2001,7 @@ GUIDELINES:
     const newMessages = [...messages, userMessage];
     setMessages(newMessages);
     setInput('');
+    setAttachments([]); // Clear attachments after submission
     setIsLoading(true);
     setIsUserScrolled(false); // Reset scroll state when user sends message
 
@@ -1967,7 +2110,12 @@ GUIDELINES:
               });
               setIsLoading(false);
             },
-            abortControllerRef.current?.signal
+            abortControllerRef.current?.signal,
+            (usage) => {
+              // Track actual token usage from LM Studio
+              setActualTokenUsage(usage);
+              console.log('[Browser Tools] Token usage updated:', usage);
+            }
           );
 
         } else if (settings.provider === 'google') {
@@ -2141,19 +2289,47 @@ GUIDELINES:
 
   // Calculate context usage whenever messages change
   useEffect(() => {
-    if (messages.length > 0 && browserToolsEnabled && settings) {
+    if (messages.length > 0 && settings) {
       const maxTokens = settings.maxContextTokens || 100000;
-      const usage = estimateTokenUsage(messages, maxTokens);
+      
+      // Use actual token counts from LM Studio if available, otherwise estimate
+      let usage: ContextUsage;
+      if (actualTokenUsage) {
+        // Use actual token counts from LM Studio
+        // totalTokens = promptTokens + latest completion tokens (current context window size)
+        // promptTokens = size of conversation history before latest completion
+        // completionTokens = cumulative tokens generated across all turns
+        usage = {
+          estimatedTokens: actualTokenUsage.totalTokens, // Context window usage = prompt + completion
+          maxTokens,
+          percentage: Math.min((actualTokenUsage.totalTokens / maxTokens) * 100, 100),
+          textTokens: actualTokenUsage.promptTokens, // Prompt tokens (context before latest completion)
+          imageTokens: 0, // LM Studio doesn't separate image tokens in usage
+          actualTokens: actualTokenUsage,
+          countingMethod: 'server',
+          modelType: sessionModel ? detectModelType(sessionModel) : 'unknown'
+        };
+        console.log('[Browser Tools] Using actual token counts:', actualTokenUsage.totalTokens, '/', maxTokens, `(prompt: ${actualTokenUsage.promptTokens}, completions: ${actualTokenUsage.completionTokens})`);
+      } else {
+        // Fallback to client-side estimation with tokenizer
+        usage = estimateTokenUsage(messages, maxTokens, sessionModel || settings.model);
+        console.log('[Browser Tools] Using', usage.countingMethod, 'token counts for', usage.modelType, 'model:', usage.estimatedTokens, '/', maxTokens);
+      }
+      
       setContextUsage(usage);
 
       // Warn at 95% usage
       if (usage.percentage >= 95 && usage.percentage < 100) {
-        console.warn('[Browser Tools] Context window at 95% capacity!');
+        console.warn('[Context] Context window at 95% capacity!');
       }
     } else {
       setContextUsage(null);
+      // Reset actual token usage when no messages
+      if (messages.length === 0) {
+        setActualTokenUsage(null);
+      }
     }
-  }, [messages, browserToolsEnabled, settings]);
+  }, [messages, settings, actualTokenUsage]);
 
   if (showSettings && !settings) {
     return (
@@ -2220,11 +2396,169 @@ GUIDELINES:
     }
   };
 
+  // Define commands for command palette
+  const commands: Command[] = [
+    {
+      id: 'new-session',
+      title: 'New Chat Session',
+      description: 'Start a fresh conversation',
+      icon: '➕',
+      keywords: ['new', 'chat', 'session', 'start', 'fresh'],
+      action: () => createNewSession()
+    },
+    {
+      id: 'toggle-browser-tools',
+      title: 'Toggle Browser Tools',
+      description: browserToolsEnabled ? 'Disable browser automation' : 'Enable browser automation',
+      icon: '🤖',
+      keywords: ['browser', 'tools', 'automation', 'toggle'],
+      action: () => setBrowserToolsEnabled(prev => !prev),
+      shortcut: 'Alt+B'
+    },
+    {
+      id: 'screenshot',
+      title: 'Take Screenshot',
+      description: 'Capture current page view',
+      icon: '📸',
+      keywords: ['screenshot', 'capture', 'snap', 'image'],
+      action: () => handleQuickAction({
+        id: 'screenshot',
+        title: 'Capture View',
+        description: 'Take a screenshot',
+        icon: '📸',
+        prompt: 'Take a screenshot of the current page',
+        requiresBrowserTools: true
+      }),
+      shortcut: 'Alt+V'
+    },
+    {
+      id: 'summarize',
+      title: 'Summarize Page',
+      description: 'Get a summary of current page',
+      icon: '📝',
+      keywords: ['summarize', 'summary', 'tldr'],
+      action: () => handleQuickAction({
+        id: 'summarize',
+        title: 'Summarize',
+        description: 'Summarize page',
+        icon: '📝',
+        prompt: 'Please summarize the key points from this page'
+      })
+    },
+    {
+      id: 'extract',
+      title: 'Extract Data',
+      description: 'Extract structured information',
+      icon: '🔍',
+      keywords: ['extract', 'data', 'scrape', 'parse'],
+      action: () => handleQuickAction({
+        id: 'extract',
+        title: 'Extract Data',
+        description: 'Extract information',
+        icon: '🔍',
+        prompt: 'Extract the main data points from this page in a structured format'
+      })
+    },
+    {
+      id: 'settings',
+      title: 'Open Settings',
+      description: 'Configure API keys and preferences',
+      icon: '⚙️',
+      keywords: ['settings', 'preferences', 'config', 'api'],
+      action: () => openSettings()
+    },
+    {
+      id: 'clear-chat',
+      title: 'Clear Chat',
+      description: 'Remove all messages from current session',
+      icon: '🗑️',
+      keywords: ['clear', 'delete', 'remove', 'messages'],
+      action: async () => {
+        if (confirm('Clear all messages in this chat?')) {
+          setMessages([]);
+          setActualTokenUsage(null); // Reset token usage when clearing messages
+
+          // Update storage to persist the cleared state
+          const updatedSessions = sessions.map(s => {
+            if (s.id === currentSessionId) {
+              return {
+                ...s,
+                messages: [],
+                updatedAt: Date.now()
+              };
+            }
+            return s;
+          });
+          setSessions(updatedSessions);
+          await chrome.storage.local.set({ chatSessions: updatedSessions });
+        }
+      }
+    },
+    {
+      id: 'templates',
+      title: 'Command Templates',
+      description: 'Browse and create reusable prompts',
+      icon: '📋',
+      keywords: ['templates', 'prompts', 'custom', 'saved'],
+      action: () => setShowTemplateManager(true)
+    },
+    {
+      id: 'run-tests',
+      title: 'Run Browser Tests',
+      description: 'Test browser automation setup',
+      icon: '🧪',
+      keywords: ['test', 'debug', 'check', 'validate'],
+      action: () => setShowTestPanel(true)
+    }
+  ];
+
   return (
     <div className="chat-container dark-mode">
       <div className="chat-header">
         <div style={{ flex: 1 }}>
           <h1>Atlas</h1>
+
+          {/* Tab Switcher */}
+          <div style={{
+            display: 'flex',
+            gap: '4px',
+            marginTop: '8px',
+            marginBottom: '8px'
+          }}>
+            <button
+              onClick={() => setActiveTab('chat')}
+              style={{
+                padding: '6px 12px',
+                fontSize: '12px',
+                fontWeight: '500',
+                background: activeTab === 'chat' ? '#4a9eff' : '#2a2a2a',
+                color: activeTab === 'chat' ? '#fff' : '#888',
+                border: 'none',
+                borderRadius: '6px',
+                cursor: 'pointer',
+                transition: 'all 0.2s'
+              }}
+            >
+              💬 Chat
+            </button>
+            <button
+              onClick={() => setActiveTab('automate')}
+              style={{
+                padding: '6px 12px',
+                fontSize: '12px',
+                fontWeight: '500',
+                background: activeTab === 'automate' ? '#4a9eff' : '#2a2a2a',
+                color: activeTab === 'automate' ? '#fff' : '#888',
+                border: 'none',
+                borderRadius: '6px',
+                cursor: 'pointer',
+                transition: 'all 0.2s'
+              }}
+            >
+              🤖 Automate
+            </button>
+          </div>
+
           <p>
             {(settings?.provider
               ? settings.provider === 'local' ? 'Local LLM' : settings.provider.charAt(0).toUpperCase() + settings.provider.slice(1)
@@ -2313,6 +2647,18 @@ GUIDELINES:
             disabled={isLoading}
           >
             +
+          </button>
+          <button
+            onClick={() => deleteSession(currentSessionId)}
+            className="settings-icon-btn"
+            title="Delete Current Chat"
+            disabled={isLoading || sessions.length <= 1}
+            style={{
+              opacity: sessions.length <= 1 ? 0.5 : 1,
+              cursor: sessions.length <= 1 ? 'not-allowed' : 'pointer'
+            }}
+          >
+            🗑️
           </button>
           <button
             onClick={openSettings}
@@ -2477,6 +2823,9 @@ GUIDELINES:
         </div>
       )}
 
+      {/* Tab Content */}
+      {activeTab === 'chat' ? (
+        <>
       <div className="messages-container" ref={messagesContainerRef}>
         {messages.length === 0 ? (
           <QuickActions
@@ -2577,12 +2926,12 @@ GUIDELINES:
       </div>
 
       {/* Context Usage Progress Bar */}
-      {contextUsage && browserToolsEnabled && (
+      {contextUsage && (
         <ContextUsageBar contextUsage={contextUsage} />
       )}
 
-      {/* LLM Health Metrics (Improvement #7) */}
-      {settings?.provider === 'local' && browserToolsEnabled && (
+      {/* LLM Health Metrics & Model Selector (Improvement #7) */}
+      {settings?.provider === 'local' && (
         <>
           <LLMMetricsPanel
             metrics={metrics}
@@ -2597,34 +2946,79 @@ GUIDELINES:
         </>
       )}
 
-      <form className="input-form" onSubmit={handleSubmit}>
-        <input
-          type="text"
-          value={input}
-          onChange={(e) => setInput(e.target.value)}
-          placeholder="Message Atlas..."
+      {/* Message Input Bar with Inline File Attachments */}
+      <form className="input-form" onSubmit={handleSubmit} style={{ position: 'relative' }}>
+        <FileAttachmentsInline
+          attachments={attachments}
+          onAttachmentsChange={setAttachments}
           disabled={isLoading}
-          className="chat-input"
         />
-        {isLoading ? (
+
+        <div style={{ display: 'flex', gap: '8px', alignItems: 'flex-end' }}>
+          <input
+            type="text"
+            value={input}
+            onChange={(e) => setInput(e.target.value)}
+            onKeyDown={(e) => {
+              // Prevent Enter from triggering unintended actions when submit is disabled
+              if (e.key === 'Enter' && !input.trim() && attachments.length === 0) {
+                e.preventDefault();
+              }
+            }}
+            placeholder="Message Atlas..."
+            disabled={isLoading}
+            className="chat-input"
+            style={{ flex: 1 }}
+          />
+
+          {/* Attach Files Button */}
           <button
             type="button"
-            onClick={stop}
-            className="send-button stop-button"
+            onClick={() => {
+              const fileInput = document.querySelector('input[type="file"]') as HTMLInputElement;
+              if (fileInput) fileInput.click();
+            }}
+            disabled={isLoading}
+            className="settings-icon-btn"
+            title="Attach files"
+            style={{
+              fontSize: '18px',
+              padding: '8px 12px',
+              background: '#2a2a2a',
+              border: '1px solid #444',
+              borderRadius: '6px',
+              cursor: isLoading ? 'not-allowed' : 'pointer',
+              opacity: isLoading ? 0.5 : 1
+            }}
           >
-            ⬛
+            📎
           </button>
-        ) : (
-          <button
-            type="submit"
-            disabled={!input.trim()}
-            className="send-button"
-          >
-            ⏎
-          </button>
-        )}
+
+          {/* Send/Stop Button */}
+          {isLoading ? (
+            <button
+              type="button"
+              onClick={stop}
+              className="send-button stop-button"
+            >
+              ⬛
+            </button>
+          ) : (
+            <button
+              type="submit"
+              disabled={!input.trim() && attachments.length === 0}
+              className="send-button"
+            >
+              ⏎
+            </button>
+          )}
+        </div>
       </form>
       <div ref={messagesEndRef} />
+        </>
+      ) : (
+        <AutomateTab onRunJob={handleRunAutomationJob} />
+      )}
 
       {/* Sensitive Action Confirmation Modal (Improvement #5) */}
       {confirmationRequest && (
@@ -2637,6 +3031,28 @@ GUIDELINES:
           onCancel={() => handleConfirmAction(false)}
         />
       )}
+
+      {/* Command Palette (Alt+K) */}
+      <CommandPalette
+        commands={commands}
+        isOpen={showCommandPalette}
+        onClose={() => setShowCommandPalette(false)}
+      />
+
+      {/* Template Manager */}
+      <TemplateManager
+        isOpen={showTemplateManager}
+        onClose={() => setShowTemplateManager(false)}
+        onUseTemplate={(prompt) => {
+          setInput(prompt);
+          setTimeout(() => {
+            const form = document.querySelector('.input-form') as HTMLFormElement;
+            if (form) {
+              form.requestSubmit();
+            }
+          }, 100);
+        }}
+      />
     </div>
   );
 }

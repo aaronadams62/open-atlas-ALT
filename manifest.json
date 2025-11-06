@@ -39,5 +39,31 @@
     "16": "icons/icon.png",
     "48": "icons/icon.png",
     "128": "icons/icon.png"
+  },
+  "commands": {
+    "open-sidebar": {
+      "suggested_key": {
+        "default": "Alt+A"
+      },
+      "description": "Open Atlas sidebar"
+    },
+    "command-palette": {
+      "suggested_key": {
+        "default": "Alt+K"
+      },
+      "description": "Open command palette"
+    },
+    "quick-screenshot": {
+      "suggested_key": {
+        "default": "Alt+V"
+      },
+      "description": "Take quick screenshot"
+    },
+    "toggle-browser-tools": {
+      "suggested_key": {
+        "default": "Alt+B"
+      },
+      "description": "Toggle Browser Tools mode"
+    }
   }
 }

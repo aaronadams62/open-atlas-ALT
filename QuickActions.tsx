@@ -200,7 +200,8 @@ export function QuickActions({ onActionClick, browserToolsEnabled }: QuickAction
         <div style={{
           fontSize: '11px',
           color: '#666',
-          lineHeight: '1.6'
+          lineHeight: '1.6',
+          marginBottom: '12px'
         }}>
           • Enable Browser Tools (○ button) for page automation
           <br />
@@ -215,6 +216,64 @@ export function QuickActions({ onActionClick, browserToolsEnabled }: QuickAction
               </span>
             </>
           )}
+        </div>
+
+        {/* Keyboard Shortcuts */}
+        <div style={{
+          fontSize: '11px',
+          color: '#888',
+          marginBottom: '6px',
+          fontWeight: 'bold'
+        }}>
+          ⌨️ Keyboard Shortcuts
+        </div>
+        <div style={{
+          display: 'grid',
+          gridTemplateColumns: '1fr 1fr',
+          gap: '4px',
+          fontSize: '10px',
+          color: '#666'
+        }}>
+          <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+            <span>Open sidebar</span>
+            <code style={{
+              background: '#252525',
+              padding: '2px 6px',
+              borderRadius: '3px',
+              fontFamily: 'monospace',
+              fontSize: '9px'
+            }}>Alt+A</code>
+          </div>
+          <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+            <span>Command palette</span>
+            <code style={{
+              background: '#252525',
+              padding: '2px 6px',
+              borderRadius: '3px',
+              fontFamily: 'monospace',
+              fontSize: '9px'
+            }}>Alt+K</code>
+          </div>
+          <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+            <span>Screenshot</span>
+            <code style={{
+              background: '#252525',
+              padding: '2px 6px',
+              borderRadius: '3px',
+              fontFamily: 'monospace',
+              fontSize: '9px'
+            }}>Alt+V</code>
+          </div>
+          <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+            <span>Toggle tools</span>
+            <code style={{
+              background: '#252525',
+              padding: '2px 6px',
+              borderRadius: '3px',
+              fontFamily: 'monospace',
+              fontSize: '9px'
+            }}>Alt+B</code>
+          </div>
         </div>
       </div>
     </div>

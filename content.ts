@@ -212,12 +212,18 @@ function hideAICursor(): void {
   }
 }
 
+// Global setting for cursor persistence (set by settings update message)
+let persistAICursor = false;
+
 /**
- * Show AI cursor briefly, then hide after delay
+ * Show AI cursor briefly, then hide after delay (unless persist is enabled)
  */
 function showAICursorTemporarily(x: number, y: number, durationMs: number = 1500): void {
   showAICursor(x, y);
-  setTimeout(() => hideAICursor(), durationMs);
+  // Only auto-hide if persist mode is disabled
+  if (!persistAICursor) {
+    setTimeout(() => hideAICursor(), durationMs);
+  }
 }
 
 /**
@@ -1189,6 +1195,16 @@ chrome.runtime.onMessage.addListener((request, _sender, sendResponse) => {
     const selection = window.getSelection();
     const selectedText = selection ? selection.toString().trim() : '';
     sendResponse({ selection: selectedText });
+    return true;
+  }
+
+  // Update cursor persistence setting
+  if (request.type === 'SETTINGS_UPDATED') {
+    if (request.settings && request.settings.persistAICursor !== undefined) {
+      persistAICursor = request.settings.persistAICursor;
+      console.log('[Atlas] Cursor persistence updated:', persistAICursor);
+    }
+    sendResponse({ success: true });
     return true;
   }
 

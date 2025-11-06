@@ -1,5 +1,6 @@
 // Model Selector Component
 // Per-session model selection for local LLM (Improvement #7)
+// Force rebuild - Collapsible functionality added
 
 import React, { useState } from 'react';
 
@@ -23,6 +24,7 @@ const COMMON_MODELS = [
 ];
 
 export function ModelSelector({ currentModel, onModelChange, disabled }: ModelSelectorProps) {
+  const [isExpanded, setIsExpanded] = useState(true);
   const [showCustomInput, setShowCustomInput] = useState(false);
   const [customModelId, setCustomModelId] = useState('');
 
@@ -47,130 +49,192 @@ export function ModelSelector({ currentModel, onModelChange, disabled }: ModelSe
   // Determine if current model is custom
   const isCustomModel = !COMMON_MODELS.find(m => m.id === currentModel);
   const displayValue = isCustomModel ? 'custom' : currentModel;
+  const displayName = COMMON_MODELS.find(m => m.id === currentModel)?.name || currentModel;
 
   return (
     <div style={{
-      padding: '8px 12px',
       background: '#1e1e1e',
       borderBottom: '1px solid #333'
     }}>
-      <div style={{
-        fontSize: '11px',
-        color: '#888',
-        marginBottom: '6px',
-        fontWeight: 'bold'
-      }}>
-        Model Selection (Session)
+      <div
+        style={{
+          display: 'flex',
+          justifyContent: 'space-between',
+          alignItems: 'center',
+          padding: '8px 12px',
+          cursor: 'pointer',
+          userSelect: 'none',
+          transition: 'background-color 0.15s ease'
+        }}
+        onClick={(e) => {
+          e.stopPropagation();
+          setIsExpanded(!isExpanded);
+        }}
+        onMouseEnter={(e) => {
+          e.currentTarget.style.backgroundColor = '#252525';
+        }}
+        onMouseLeave={(e) => {
+          e.currentTarget.style.backgroundColor = 'transparent';
+        }}
+        title={isExpanded ? 'Click to collapse' : 'Click to expand'}
+      >
+        <div style={{
+          display: 'flex',
+          alignItems: 'center',
+          gap: '8px',
+          fontSize: '11px',
+          color: '#888',
+          fontWeight: 'bold',
+          flex: 1
+        }}>
+          <span style={{
+            fontSize: '14px',
+            transition: 'transform 0.2s ease',
+            transform: isExpanded ? 'rotate(0deg)' : 'rotate(-90deg)',
+            display: 'inline-flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            color: '#fff',
+            fontWeight: 'bold',
+            lineHeight: '1',
+            width: '20px',
+            height: '20px',
+            textAlign: 'center',
+            background: '#333',
+            borderRadius: '3px',
+            marginRight: '4px'
+          }}>
+            ▼
+          </span>
+          <span>Model Selection (Session)</span>
+        </div>
+        {!isExpanded && (
+          <span style={{
+            fontSize: '10px',
+            color: '#666',
+            maxWidth: '60%',
+            overflow: 'hidden',
+            textOverflow: 'ellipsis',
+            whiteSpace: 'nowrap'
+          }}>
+            {displayName}
+          </span>
+        )}
       </div>
+      
+      {isExpanded && (
+        <div style={{ padding: '0 12px 8px 12px' }}>
+          {!showCustomInput ? (
+            <>
+              <select
+                value={displayValue}
+                onChange={handleSelectChange}
+                onClick={(e) => e.stopPropagation()}
+                disabled={disabled}
+                style={{
+                  width: '100%',
+                  padding: '6px 8px',
+                  background: '#252525',
+                  color: '#e0e0e0',
+                  border: '1px solid #555',
+                  borderRadius: '4px',
+                  fontSize: '12px',
+                  cursor: disabled ? 'not-allowed' : 'pointer',
+                  opacity: disabled ? 0.5 : 1
+                }}
+              >
+                {COMMON_MODELS.map(model => (
+                  <option key={model.id} value={model.id}>
+                    {model.name}
+                  </option>
+                ))}
+              </select>
 
-      {!showCustomInput ? (
-        <>
-          <select
-            value={displayValue}
-            onChange={handleSelectChange}
-            disabled={disabled}
-            style={{
-              width: '100%',
-              padding: '6px 8px',
-              background: '#252525',
-              color: '#e0e0e0',
-              border: '1px solid #555',
-              borderRadius: '4px',
-              fontSize: '12px',
-              cursor: disabled ? 'not-allowed' : 'pointer',
-              opacity: disabled ? 0.5 : 1
-            }}
-          >
-            {COMMON_MODELS.map(model => (
-              <option key={model.id} value={model.id}>
-                {model.name}
-              </option>
-            ))}
-          </select>
-
-          {isCustomModel && (
-            <div style={{
-              marginTop: '4px',
-              fontSize: '10px',
-              color: '#FFA726',
-              fontFamily: 'monospace'
-            }}>
-              Custom: {currentModel}
+              {isCustomModel && (
+                <div style={{
+                  marginTop: '4px',
+                  fontSize: '10px',
+                  color: '#FFA726',
+                  fontFamily: 'monospace'
+                }}>
+                  Custom: {currentModel}
+                </div>
+              )}
+            </>
+          ) : (
+            <div style={{ display: 'flex', gap: '6px' }}>
+              <input
+                type="text"
+                value={customModelId}
+                onChange={(e) => setCustomModelId(e.target.value)}
+                placeholder="Enter model ID..."
+                autoFocus
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') {
+                    handleCustomSubmit();
+                  } else if (e.key === 'Escape') {
+                    setShowCustomInput(false);
+                    setCustomModelId('');
+                  }
+                }}
+                style={{
+                  flex: 1,
+                  padding: '6px 8px',
+                  background: '#252525',
+                  color: '#e0e0e0',
+                  border: '1px solid #FFA726',
+                  borderRadius: '4px',
+                  fontSize: '12px',
+                  outline: 'none'
+                }}
+              />
+              <button
+                onClick={handleCustomSubmit}
+                disabled={!customModelId.trim()}
+                style={{
+                  padding: '6px 12px',
+                  background: '#4CAF50',
+                  color: '#000',
+                  border: 'none',
+                  borderRadius: '4px',
+                  cursor: customModelId.trim() ? 'pointer' : 'not-allowed',
+                  fontSize: '12px',
+                  fontWeight: 'bold',
+                  opacity: customModelId.trim() ? 1 : 0.5
+                }}
+              >
+                ✓
+              </button>
+              <button
+                onClick={() => {
+                  setShowCustomInput(false);
+                  setCustomModelId('');
+                }}
+                style={{
+                  padding: '6px 12px',
+                  background: '#F44336',
+                  color: '#fff',
+                  border: 'none',
+                  borderRadius: '4px',
+                  cursor: 'pointer',
+                  fontSize: '12px',
+                  fontWeight: 'bold'
+                }}
+              >
+                ✗
+              </button>
             </div>
           )}
-        </>
-      ) : (
-        <div style={{ display: 'flex', gap: '6px' }}>
-          <input
-            type="text"
-            value={customModelId}
-            onChange={(e) => setCustomModelId(e.target.value)}
-            placeholder="Enter model ID..."
-            autoFocus
-            onKeyDown={(e) => {
-              if (e.key === 'Enter') {
-                handleCustomSubmit();
-              } else if (e.key === 'Escape') {
-                setShowCustomInput(false);
-                setCustomModelId('');
-              }
-            }}
-            style={{
-              flex: 1,
-              padding: '6px 8px',
-              background: '#252525',
-              color: '#e0e0e0',
-              border: '1px solid #FFA726',
-              borderRadius: '4px',
-              fontSize: '12px',
-              outline: 'none'
-            }}
-          />
-          <button
-            onClick={handleCustomSubmit}
-            disabled={!customModelId.trim()}
-            style={{
-              padding: '6px 12px',
-              background: '#4CAF50',
-              color: '#000',
-              border: 'none',
-              borderRadius: '4px',
-              cursor: customModelId.trim() ? 'pointer' : 'not-allowed',
-              fontSize: '12px',
-              fontWeight: 'bold',
-              opacity: customModelId.trim() ? 1 : 0.5
-            }}
-          >
-            ✓
-          </button>
-          <button
-            onClick={() => {
-              setShowCustomInput(false);
-              setCustomModelId('');
-            }}
-            style={{
-              padding: '6px 12px',
-              background: '#F44336',
-              color: '#fff',
-              border: 'none',
-              borderRadius: '4px',
-              cursor: 'pointer',
-              fontSize: '12px',
-              fontWeight: 'bold'
-            }}
-          >
-            ✗
-          </button>
+
+          <div style={{
+            marginTop: '4px',
+            fontSize: '9px',
+            color: '#666'
+          }}>
+            Overrides global model for this session only
+          </div>
         </div>
       )}
-
-      <div style={{
-        marginTop: '4px',
-        fontSize: '9px',
-        color: '#666'
-      }}>
-        Overrides global model for this session only
-      </div>
     </div>
   );
 }

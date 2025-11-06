@@ -309,7 +309,8 @@ export async function streamWithLocalLLMBrowserTools(
   onConfirm: (action: string, params: any, pageUrl: string, screenshot?: string) => Promise<boolean>,  // Improvement #5: Sensitive action confirmation
   onComplete: () => void,
   onError: (error: string) => void,
-  abortSignal?: AbortSignal
+  abortSignal?: AbortSignal,
+  onTokenUsage?: (usage: { promptTokens: number; completionTokens: number; totalTokens: number }) => void  // Track actual token usage from LM Studio
 ) {
   // Auto-pilot mode settings (Improvement #4)
   const autoPilotEnabled = settings.autoPilotEnabled || false;
@@ -321,6 +322,13 @@ export async function streamWithLocalLLMBrowserTools(
 
   // Track element maps for each screenshot (for element-based interactions)
   let currentElementMap = new Map<number, InteractiveElement>();
+
+  // Track token usage from LM Studio (actual counts, not estimates)
+  // Note: LM Studio's usage.prompt_tokens includes all previous messages + system prompt + tool definitions
+  // We track the latest usage values, which represent the current context window size
+  let latestPromptTokens = 0;
+  let latestCompletionTokens = 0;
+  let latestTotalTokens = 0;
 
   try {
     logBrowserTools('info', `Starting Local LLM Browser Tools session (Auto-pilot: ${autoPilotEnabled ? 'ON' : 'OFF'}, Max steps: ${MAX_TURNS})`);
@@ -420,6 +428,40 @@ export async function streamWithLocalLLMBrowserTools(
         conversationHistory,
         abortSignal
       );
+
+      // Track actual token usage from LM Studio
+      // Each response's usage object contains:
+      // - prompt_tokens: Size of the prompt sent (includes all previous messages + system prompt + tool definitions)
+      // - completion_tokens: Tokens generated in this response  
+      // - total_tokens: prompt_tokens + completion_tokens for THIS turn
+      // 
+      // For context window tracking:
+      // The conversation history includes both prompts and completions. After each turn, the context size is:
+      // - Next turn's prompt_tokens will include this turn's completion, so we use that as the current context size
+      // - For now, we track: prompt_tokens (current context) and cumulative completion tokens
+      if (response.usage) {
+        latestPromptTokens = response.usage.prompt_tokens; // Size of current conversation history (before this completion)
+        latestCompletionTokens += response.usage.completion_tokens; // Cumulative tokens generated
+        // After this turn, context size = prompt_tokens + completion_tokens (both are in conversation history)
+        // We'll use the next turn's prompt_tokens which will include this completion
+        // For now, estimate: current prompt + latest completion
+        latestTotalTokens = latestPromptTokens + response.usage.completion_tokens;
+        
+        logBrowserTools('info', `LM Studio token usage: ${response.usage.prompt_tokens} prompt + ${response.usage.completion_tokens} completion = ${response.usage.total_tokens} total (this turn)`);
+        logBrowserTools('info', `Context window: ~${latestTotalTokens} tokens (prompt: ${latestPromptTokens}, cumulative completions: ${latestCompletionTokens})`);
+        
+        // Notify UI of updated token usage
+        // Use prompt_tokens + latest completion as current context size
+        if (onTokenUsage) {
+          onTokenUsage({
+            promptTokens: latestPromptTokens,
+            completionTokens: latestCompletionTokens,
+            totalTokens: latestTotalTokens
+          });
+        }
+      } else {
+        logBrowserTools('warn', 'LM Studio response missing usage information - token tracking unavailable');
+      }
 
       // Check if response has tool calls
       const toolCalls = response.tool_calls;
@@ -556,6 +598,25 @@ export async function streamWithLocalLLMBrowserTools(
                   tool_call_id: toolCall.id,
                   content: JSON.stringify(result)
                 });
+
+                // Capture screenshot WITH cursor visible immediately after action (for troubleshooting)
+                // The cursor is shown for 1500ms in content.ts, so capture quickly
+                if (canonicalName === 'click_element' || canonicalName === 'click' || canonicalName === 'type_in_element') {
+                  try {
+                    // Wait a tiny bit to ensure cursor is visible, then capture
+                    await wait(100);
+                    const actionScreenshot = await captureScreenshot(true); // preserveOverlays = true
+                    // Store screenshot with action data for debugging
+                    actionData.screenshotWithCursor = actionScreenshot;
+                    onAction(actionData);
+                    // Also send to UI for immediate visibility
+                    onScreenshot(actionScreenshot);
+                    onChunk(`\n[📸 Action screenshot with cursor position captured]\n`);
+                    logBrowserTools('debug', 'Captured action screenshot with cursor visible');
+                  } catch (err: any) {
+                    logBrowserTools('warn', `Could not capture action screenshot: ${err.message}`);
+                  }
+                }
 
                 // Wait after actions to let page settle
                 if (canonicalName === 'navigate' || canonicalName === 'go_back' || canonicalName === 'go_forward') {
@@ -790,7 +851,15 @@ async function callLocalLLM(
   settings: Settings,
   messages: any[],
   abortSignal?: AbortSignal
-): Promise<{ content: string | null; tool_calls?: OpenAIToolCall[] }> {
+): Promise<{ 
+  content: string | null; 
+  tool_calls?: OpenAIToolCall[];
+  usage?: {
+    prompt_tokens: number;
+    completion_tokens: number;
+    total_tokens: number;
+  };
+}> {
   const endpoint = settings.localLLMEndpoint!;
   const model = settings.model && settings.model !== 'auto' ? settings.model : undefined;
 
@@ -835,7 +904,8 @@ async function callLocalLLM(
 
   return {
     content: message.content,
-    tool_calls: message.tool_calls
+    tool_calls: message.tool_calls,
+    usage: data.usage // Extract usage from LM Studio response (OpenAI-compatible format)
   };
 }
 
@@ -906,13 +976,13 @@ async function executeBrowserTool(
     // Wait for focus
     await wait(300);
 
-    // Type the text
-    const typeResult = await executeToolAction('type', { text });
+    // Type the text - use 'fill' action with 'value' parameter (content.ts expects this)
+    const typeResult = await executeToolAction('fill', { value: text });
 
     // Press Enter if requested
     if (pressEnter) {
       await wait(100);
-      await executeToolAction('pressKey', { key: 'Enter' });
+      await executeToolAction('press_key', { key: 'Enter' });
     }
 
     return typeResult;
@@ -1009,10 +1079,10 @@ async function executeBrowserTool(
   const actionTypeMap: Record<string, string> = {
     'click': 'click',
     'hover': 'hover',
-    'drag_drop': 'drag',
-    'type_text': 'type',
-    'press_key': 'keyPress',
-    'key_combination': 'keyCombo',
+    'drag_drop': 'drag_drop',  // Changed from 'drag' to 'drag_drop' to match content.ts handler
+    'type_text': 'fill',  // Changed from 'type' to 'fill' to match content.ts handler
+    'press_key': 'press_key',  // Changed from 'keyPress' to 'press_key' to match content.ts handler
+    'key_combination': 'key_combination',  // Changed from 'keyCombo' to match content.ts handler
     'scroll': 'scroll',
     'scroll_to': 'scroll'
   };

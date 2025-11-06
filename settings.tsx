@@ -51,6 +51,23 @@ function SettingsPage() {
           console.log('Sidebar not active, but settings saved');
         }
       });
+
+      // Broadcast settings to all tabs' content scripts for cursor persistence
+      chrome.tabs.query({}, (tabs) => {
+        tabs.forEach((tab) => {
+          if (tab.id) {
+            chrome.tabs.sendMessage(tab.id, {
+              type: 'SETTINGS_UPDATED',
+              settings: settings
+            }, () => {
+              // Ignore errors if content script not loaded
+              if (chrome.runtime.lastError) {
+                // Silent fail - content script may not be injected in all tabs
+              }
+            });
+          }
+        });
+      });
     });
   };
 
@@ -874,6 +891,22 @@ INSTRUCTIONS:
             )}
           </div>
         )}
+
+        {/* Cursor Visibility Settings */}
+        <div className="setting-group">
+          <label style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+            <input
+              type="checkbox"
+              checked={settings.persistAICursor || false}
+              onChange={(e) => setSettings({ ...settings, persistAICursor: e.target.checked })}
+              style={{ width: 'auto', margin: 0 }}
+            />
+            Keep AI Cursor Visible
+          </label>
+          <p className="help-text">
+            When enabled, the red AI cursor will remain visible during browser automation instead of auto-hiding after 1.5 seconds.
+          </p>
+        </div>
 
         {settings.provider === 'google' && (
           <div className="setting-group">

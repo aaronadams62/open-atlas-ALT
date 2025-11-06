@@ -24,6 +24,42 @@ chrome.action.onClicked.addListener((tab) => {
   }
 });
 
+// Listen for keyboard commands
+chrome.commands.onCommand.addListener((command, tab) => {
+  console.log(`[Background] Command received: ${command}`);
+
+  switch (command) {
+    case 'open-sidebar':
+      if (tab.id) {
+        chrome.sidePanel.open({ tabId: tab.id });
+      }
+      break;
+
+    case 'command-palette':
+    case 'quick-screenshot':
+    case 'toggle-browser-tools':
+      // Send message to sidepanel to handle these commands
+      chrome.runtime.sendMessage({
+        type: 'KEYBOARD_COMMAND',
+        command: command
+      }).catch(() => {
+        // Sidepanel might not be open, open it first
+        if (tab.id) {
+          chrome.sidePanel.open({ tabId: tab.id }).then(() => {
+            // Retry after opening
+            setTimeout(() => {
+              chrome.runtime.sendMessage({
+                type: 'KEYBOARD_COMMAND',
+                command: command
+              }).catch(() => {});
+            }, 100);
+          });
+        }
+      });
+      break;
+  }
+});
+
 // Track page visits for memory
 chrome.webNavigation.onCompleted.addListener((details) => {
   if (details.frameId === 0) { // Main frame only
@@ -140,15 +176,28 @@ chrome.runtime.onMessage.addListener((request, _sender, sendResponse) => {
         const tabs = await chrome.tabs.query({ active: true, currentWindow: true });
         if (tabs[0]?.id) {
           await ensureContentScript(tabs[0].id);
+          
+          // Fix: Handle both {coordinates: {x, y}} and direct {x, y} formats for backward compatibility
+          let coordinates = request.coordinates;
+          if (!coordinates && request.x !== undefined && request.y !== undefined) {
+            coordinates = { x: request.x, y: request.y };
+          }
+          
+          // Fix: Handle both {value} and {text} parameters for typing actions
+          let value = request.value;
+          if (!value && request.text !== undefined) {
+            value = request.text;
+          }
+          
           const response = await chrome.tabs.sendMessage(tabs[0].id, {
             type: 'EXECUTE_ACTION',
             action: request.action,
             target: request.target,
             selector: request.selector,
-            value: request.value,
+            value: value,
             key: request.key,
             keys: request.keys,
-            coordinates: request.coordinates,
+            coordinates: coordinates,
             destination: request.destination,
             direction: request.direction,
             amount: request.amount

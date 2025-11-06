@@ -5,9 +5,10 @@ import type { Message, ContextUsage, BrowserAction, PageContext, ViewportInfo } 
 
 /**
  * Captures a screenshot of the current active tab
+ * @param preserveOverlays - If true, keeps automation overlays (cursor, border) visible in screenshot. Default: false
  * @returns Base64 data URL of the screenshot
  */
-export async function captureScreenshot(): Promise<string> {
+export async function captureScreenshot(preserveOverlays: boolean = false): Promise<string> {
   return new Promise((resolve, reject) => {
     chrome.tabs.query({ active: true, currentWindow: true }, async (tabs) => {
       const activeTab = tabs[0];
@@ -17,13 +18,15 @@ export async function captureScreenshot(): Promise<string> {
       }
 
       try {
-        // Hide automation overlays before screenshot (for clean AI vision)
-        await chrome.runtime.sendMessage({ type: 'HIDE_OVERLAYS_FOR_SCREENSHOT' }).catch(() => {
-          console.warn('[Browser Tools] Could not hide overlays for screenshot');
-        });
-        
-        // Brief delay to ensure overlays are hidden
-        await new Promise(r => setTimeout(r, 10));
+        // Only hide automation overlays if preserveOverlays is false (for clean AI vision)
+        if (!preserveOverlays) {
+          await chrome.runtime.sendMessage({ type: 'HIDE_OVERLAYS_FOR_SCREENSHOT' }).catch(() => {
+            console.warn('[Browser Tools] Could not hide overlays for screenshot');
+          });
+          
+          // Brief delay to ensure overlays are hidden
+          await new Promise(r => setTimeout(r, 10));
+        }
         
         const windowId = activeTab.windowId;
         const screenshot = await chrome.tabs.captureVisibleTab(windowId, {
@@ -31,16 +34,20 @@ export async function captureScreenshot(): Promise<string> {
           quality: 80
         });
         
-        // Restore automation overlays immediately
-        await chrome.runtime.sendMessage({ type: 'RESTORE_OVERLAYS' }).catch(() => {
-          console.warn('[Browser Tools] Could not restore overlays after screenshot');
-        });
+        // Restore automation overlays if they were hidden
+        if (!preserveOverlays) {
+          await chrome.runtime.sendMessage({ type: 'RESTORE_OVERLAYS' }).catch(() => {
+            console.warn('[Browser Tools] Could not restore overlays after screenshot');
+          });
+        }
         
         resolve(screenshot);
       } catch (error: any) {
         console.error('[Browser Tools] Screenshot capture failed:', error);
         // Try to restore overlays even on error
-        await chrome.runtime.sendMessage({ type: 'RESTORE_OVERLAYS' }).catch(() => {});
+        if (!preserveOverlays) {
+          await chrome.runtime.sendMessage({ type: 'RESTORE_OVERLAYS' }).catch(() => {});
+        }
         reject(error);
       }
     });
@@ -58,10 +65,27 @@ export async function executeToolAction(
   params: Record<string, unknown>
 ): Promise<any> {
   return new Promise((resolve, reject) => {
+    // Convert parameter formats to match what background.ts expects
+    const convertedParams: Record<string, unknown> = { ...params };
+    
+    // Fix 1: Convert {x, y} to {coordinates: {x, y}} for click actions
+    if (actionName === 'click' && params.x !== undefined && params.y !== undefined && !params.coordinates) {
+      convertedParams.coordinates = { x: params.x, y: params.y };
+      // Remove x and y from top level to avoid confusion
+      delete convertedParams.x;
+      delete convertedParams.y;
+    }
+    
+    // Fix 2: Convert {text} to {value} for type/fill actions
+    if ((actionName === 'type' || actionName === 'fill') && params.text !== undefined && params.value === undefined) {
+      convertedParams.value = params.text;
+      delete convertedParams.text;
+    }
+    
     const message = {
       type: 'EXECUTE_ACTION',
       action: actionName,
-      ...params  // Spread params to top level for background.ts compatibility
+      ...convertedParams  // Spread converted params to top level for background.ts compatibility
     };
 
     chrome.runtime.sendMessage(message, (response) => {
@@ -109,48 +133,37 @@ export async function getPageContext(): Promise<PageContext> {
 
 /**
  * Estimates token usage for messages including text and images
- * Uses rough estimation: ~4 chars per token for text, ~765 tokens per image
+ * Uses accurate tokenization for GPT models and enhanced heuristics for others
  *
  * @param messages - Array of messages to estimate tokens for
  * @param maxTokens - Maximum token limit (default: 100000)
+ * @param modelName - Optional model name for accurate tokenization
  * @returns Context usage information
  */
 export function estimateTokenUsage(
   messages: Message[],
-  maxTokens: number = 100000
+  maxTokens: number = 100000,
+  modelName?: string
 ): ContextUsage {
-  let textTokens = 0;
-  let imageTokens = 0;
+  // Import tokenCounter dynamically to avoid circular dependencies
+  const { calculateContextUsage } = require('./tokenCounter');
 
-  messages.forEach(msg => {
-    // Text tokens: ~4 characters per token
-    textTokens += Math.ceil(msg.content.length / 4);
+  // Convert messages to format expected by tokenCounter
+  const messageData = messages.map(msg => ({
+    content: msg.content,
+    images: msg.images
+  }));
 
-    // Image tokens: ~765 tokens per image (OpenAI's estimate for 512x512)
-    if (msg.images && msg.images.length > 0) {
-      imageTokens += msg.images.length * 765;
-    }
-
-    // Tool calls add some tokens too
-    if (msg.toolCalls && msg.toolCalls.length > 0) {
-      textTokens += msg.toolCalls.length * 50; // Rough estimate
-    }
-
-    // Actions tracking adds tokens
-    if (msg.actions && msg.actions.length > 0) {
-      textTokens += msg.actions.length * 30; // Rough estimate
-    }
-  });
-
-  const estimatedTokens = textTokens + imageTokens;
-  const percentage = Math.min((estimatedTokens / maxTokens) * 100, 100);
+  const calculation = calculateContextUsage(messageData, modelName);
 
   return {
-    estimatedTokens,
+    estimatedTokens: calculation.totalTokens,
     maxTokens,
-    percentage,
-    textTokens,
-    imageTokens
+    percentage: Math.min((calculation.totalTokens / maxTokens) * 100, 100),
+    textTokens: calculation.textTokens,
+    imageTokens: calculation.imageTokens,
+    countingMethod: calculation.method,
+    modelType: calculation.modelType
   };
 }
 
