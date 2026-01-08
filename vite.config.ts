@@ -7,20 +7,27 @@ import { copyFileSync, mkdirSync, existsSync, readdirSync } from 'node:fs';
 const __dirname = dirname(fileURLToPath(import.meta.url));
 
 export default defineConfig({
+  base: './', // Use relative paths for Chrome extension
   plugins: [
     react(),
     {
       name: 'copy-manifest',
       closeBundle() {
+        // Ensure dist directory exists
+        const distDir = resolve(__dirname, 'dist-fix');
+        if (!existsSync(distDir)) {
+          mkdirSync(distDir, { recursive: true });
+        }
+
         // Copy manifest.json to dist
         copyFileSync(
           resolve(__dirname, 'manifest.json'),
-          resolve(__dirname, 'dist/manifest.json')
+          resolve(__dirname, 'dist-fix/manifest.json')
         );
 
         // Copy icons folder
         const iconsDir = resolve(__dirname, 'icons');
-        const distIconsDir = resolve(__dirname, 'dist/icons');
+        const distIconsDir = resolve(__dirname, 'dist-fix/icons');
 
         if (existsSync(iconsDir)) {
           if (!existsSync(distIconsDir)) {
@@ -37,9 +44,9 @@ export default defineConfig({
             );
           });
 
-          console.log('✓ Copied manifest.json and icons to dist/');
+          console.log('✓ Copied manifest.json and icons to dist-fix/');
         } else {
-          console.log('✓ Copied manifest.json to dist/');
+          console.log('✓ Copied manifest.json to dist-fix/');
         }
       }
     }
@@ -61,7 +68,7 @@ export default defineConfig({
         assetFileNames: '[name].[ext]',
       },
     },
-    outDir: 'dist',
+    outDir: 'dist-fix',
     emptyOutDir: true,
     minify: false, // Don't minify to avoid single-line issues with Chrome
   },

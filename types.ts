@@ -17,6 +17,8 @@ export interface Settings {
   autoPilotAutoRetry?: boolean; // Automatically retry failed actions (default: true)
   // Cursor visibility settings
   persistAICursor?: boolean; // Keep AI cursor visible continuously (default: false, auto-hide after 1.5s)
+  availableModels?: string[]; // List of available models from local provider
+  preferredLanguage?: string; // Preferred language for AI responses (default: 'English')
 }
 
 export interface ComposioSession {
@@ -66,9 +68,12 @@ export interface ChatSession {
  * Browser action tracking for transparency and debugging
  */
 export interface BrowserAction {
+  id?: string;
   name: string;
+  display?: string;
+  status?: 'running' | 'success' | 'failed' | 'pending';
   params: Record<string, unknown>;
-  result: {
+  result?: {
     success: boolean;
     message?: string;
     error?: string;
@@ -79,6 +84,7 @@ export interface BrowserAction {
   screenshotBefore?: string;
   screenshotAfter?: string;
   retryCount?: number;
+  error?: string;
 }
 
 // Enhanced element info with position awareness for dynamic page discovery
@@ -405,3 +411,13 @@ export const ScreenshotResponseSchema = z.object({
   error: z.string().optional(),
   screenshot: z.string().optional(), // data URL
 });
+
+export interface AttachedFile {
+  id: string;
+  name: string;
+  type: string;
+  size: number;
+  dataUrl: string;
+  content?: string;
+  preview?: string;
+}

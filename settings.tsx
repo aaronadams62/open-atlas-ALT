@@ -1,6 +1,7 @@
 import { useState, useEffect } from 'react';
 import { createRoot } from 'react-dom/client';
 import type { Settings } from './types';
+import { getModelProfile } from './browserTools/providers/modelProfiles';
 
 const PROVIDER_MODELS = {
   google: [
@@ -23,6 +24,8 @@ function SettingsPage() {
     composioApiKey: '',
     localLLMEndpoint: 'http://localhost:1234/v1/chat/completions',
     maxContextTokens: 100000,
+    persistAICursor: false,
+    preferredLanguage: 'English',
   });
   const [saved, setSaved] = useState(false);
   const [showApiKey, setShowApiKey] = useState(false);
@@ -30,12 +33,18 @@ function SettingsPage() {
   const [testResults, setTestResults] = useState<any>(null);
   const [isTesting, setIsTesting] = useState(false);
   const [showDetailedResults, setShowDetailedResults] = useState(false);
+  const [detectedModel, setDetectedModel] = useState<{ name: string; displayName: string; format: string } | null>(null);
+  const [detectingModel, setDetectingModel] = useState(false);
+  const [availableModels, setAvailableModels] = useState<string[]>([]);
 
   useEffect(() => {
     // Load settings from chrome.storage
     chrome.storage.local.get(['atlasSettings'], (result) => {
       if (result.atlasSettings) {
         setSettings(result.atlasSettings);
+        if (result.atlasSettings.availableModels) {
+          setAvailableModels(result.atlasSettings.availableModels);
+        }
       }
     });
   }, []);
@@ -71,6 +80,74 @@ function SettingsPage() {
     });
   };
 
+  const detectModel = async () => {
+    if (!settings.localLLMEndpoint) {
+      return;
+    }
+
+    setDetectingModel(true);
+    try {
+      const modelsEndpoint = settings.localLLMEndpoint.replace(/\/chat\/completions$/, '/models');
+      const response = await fetch(modelsEndpoint);
+
+      if (response.ok) {
+        const data = await response.json();
+
+        // Get all available models
+        const models = data.data?.map((m: any) => m.id) || [];
+        setAvailableModels(models);
+
+        // Get currently loaded model (first one)
+        const modelId = data.data?.[0]?.id;
+
+        if (modelId) {
+          const profile = getModelProfile(modelId);
+          setDetectedModel({
+            name: modelId,
+            displayName: profile.displayName,
+            format: profile.toolCallFormat
+          });
+
+          // Update settings with available models AND auto-select model if needed
+          setSettings(prev => {
+            const newSettings = { ...prev, availableModels: models };
+            // Auto-select this model in settings if not already set or if set to auto
+            if (!prev.model || prev.model === 'auto') {
+              newSettings.model = modelId;
+            }
+
+            // Auto-save to chrome.storage so it shows in chat sidebar immediately
+            chrome.storage.local.set({ atlasSettings: newSettings }, () => {
+              // Notify sidebar to refresh settings
+              chrome.runtime.sendMessage({ type: 'SETTINGS_UPDATED' }, () => {
+                if (chrome.runtime.lastError) {
+                  // Ignore - sidebar might not be open
+                }
+              });
+            });
+
+            return newSettings;
+          });
+        } else {
+          setDetectedModel(null);
+          // Just update available models
+          setSettings(prev => ({ ...prev, availableModels: models }));
+        }
+      } else {
+        setDetectedModel(null);
+        setAvailableModels([]);
+        setSettings(prev => ({ ...prev, availableModels: [] }));
+      }
+    } catch (error) {
+      console.error('Failed to detect model:', error);
+      setDetectedModel(null);
+      setAvailableModels([]);
+      setSettings(prev => ({ ...prev, availableModels: [] }));
+    } finally {
+      setDetectingModel(false);
+    }
+  };
+
   const runBrowserToolsTest = async () => {
     if (settings.provider !== 'local' || !settings.localLLMEndpoint) {
       alert('⚠️ Browser Tools testing is only available for Local LLM provider.\n\nPlease:\n1. Select "Local LLM" as provider\n2. Configure the endpoint URL\n3. Try again');
@@ -93,7 +170,7 @@ function SettingsPage() {
     try {
       // Test 0: Viewport & Screenshot Validation
       const test0Result = await testViewportAndScreenshot();
-      results.test0 = test0Result;
+      results.test0 = test0Result as any;
       setTestResults({ ...results });
 
       if (!test0Result.success) {
@@ -106,7 +183,7 @@ function SettingsPage() {
       results.test1.status = 'running';
       setTestResults({ ...results });
       const test1Result = await testEndpointReachability();
-      results.test1 = test1Result;
+      results.test1 = test1Result as any;
       setTestResults({ ...results });
 
       if (!test1Result.success) {
@@ -119,7 +196,7 @@ function SettingsPage() {
       results.test2.status = 'running';
       setTestResults({ ...results });
       const test2Result = await testFunctionCalling();
-      results.test2 = test2Result;
+      results.test2 = test2Result as any;
       setTestResults({ ...results });
 
       // Test 3: Vision
@@ -127,7 +204,7 @@ function SettingsPage() {
       results.test3.status = 'running';
       setTestResults({ ...results });
       const test3Result = await testVision();
-      results.test3 = test3Result;
+      results.test3 = test3Result as any;
       setTestResults({ ...results });
 
       // Test 4: Combined (pass viewport info from Test 0)
@@ -135,7 +212,7 @@ function SettingsPage() {
       results.test4.status = 'running';
       setTestResults({ ...results });
       const test4Result = await testVisionWithFunctionCalling(test0Result.viewportInfo);
-      results.test4 = test4Result;
+      results.test4 = test4Result as any;
       setTestResults({ ...results });
 
       // Show summary popup
@@ -180,7 +257,7 @@ function SettingsPage() {
       let contentScriptReady = false;
       try {
         await new Promise<void>((resolve, reject) => {
-          chrome.tabs.sendMessage(tab.id!, { type: 'PING' }, (response) => {
+          chrome.tabs.sendMessage(tab.id!, { type: 'PING' }, (_response) => {
             if (chrome.runtime.lastError) {
               reject(new Error('Content script not ready'));
             } else {
@@ -192,13 +269,15 @@ function SettingsPage() {
       } catch {
         // Content script not loaded, try to inject it
         try {
-          await chrome.scripting.executeScript({
-            target: { tabId: tab.id },
-            files: ['content.js']
-          });
-          // Wait for content script to initialize
-          await new Promise(resolve => setTimeout(resolve, 500));
-          contentScriptReady = true;
+          if (tab.id) {
+            await chrome.scripting.executeScript({
+              target: { tabId: tab.id },
+              files: ['content.js']
+            });
+            // Wait for content script to initialize
+            await new Promise(resolve => setTimeout(resolve, 500));
+            contentScriptReady = true;
+          }
         } catch (injectError: any) {
           throw new Error(`Failed to inject content script: ${injectError.message}`);
         }
@@ -227,7 +306,7 @@ function SettingsPage() {
       const screenshotDataUrl = await chrome.tabs.captureVisibleTab({ format: 'png' });
 
       // Extract screenshot dimensions
-      const screenshotDimensions = await new Promise<{width: number, height: number}>((resolve, reject) => {
+      const screenshotDimensions = await new Promise<{ width: number, height: number }>((resolve, reject) => {
         const img = new Image();
         img.onload = () => resolve({ width: img.width, height: img.height });
         img.onerror = () => reject(new Error('Failed to load screenshot'));
@@ -505,10 +584,10 @@ function SettingsPage() {
       // Get extension ID dynamically
       const extensionId = chrome.runtime.id;
       const sidebarUrl = `chrome-extension://${extensionId}/sidepanel.html`;
-      
+
       // Open sidebar in a new tab
       newTab = await chrome.tabs.create({ url: sidebarUrl, active: true });
-      
+
       if (!newTab.id) {
         throw new Error('Could not create new tab');
       }
@@ -599,13 +678,13 @@ INSTRUCTIONS:
             status: 'fail',
             success: false,
             details: `✗ Failed to parse tool call arguments\n\nRaw arguments: ${toolCall.function?.arguments}\nParse error: ${parseError}`,
-          };
+          } as any;
         }
 
         // DEBUG: Log coordinate types and values
         console.log('🔍 [Test 4 Debug] X coordinate:', args.x, 'Type:', typeof args.x, 'IsArray:', Array.isArray(args.x));
         console.log('🔍 [Test 4 Debug] Y coordinate:', args.y, 'Type:', typeof args.y, 'IsArray:', Array.isArray(args.y));
-        console.log('🔍 [Test 4 Debug] Button Center:', { x: buttonCenterX, y: buttonCenterY });
+
 
         // QWEN WORKAROUND: Fix coordinate formatting bug
         // Qwen models sometimes format coordinates as {"x": [494, 16]} instead of {"x": 494, "y": 16}
@@ -651,7 +730,7 @@ INSTRUCTIONS:
           func: () => {
             // Find the viewport information button (should have the 📐 emoji or ruler icon)
             const buttons = Array.from(document.querySelectorAll('button'));
-            const viewportButton = buttons.find(btn => 
+            const viewportButton = buttons.find(btn =>
               btn.textContent?.includes('📐') ||
               btn.getAttribute('title')?.toLowerCase().includes('viewport') ||
               btn.getAttribute('aria-label')?.toLowerCase().includes('viewport')
@@ -679,7 +758,7 @@ INSTRUCTIONS:
         await chrome.tabs.remove(newTab.id);
 
         const buttonInfo = buttonBounds[0]?.result;
-        
+
         if (!buttonInfo?.found) {
           return {
             name: 'Vision + Function Calling',
@@ -692,17 +771,30 @@ INSTRUCTIONS:
           };
         }
 
+        // Check if buttonInfo exists
+        if (!buttonInfo) {
+          return {
+            name: 'Vision + Function Calling',
+            status: 'fail',
+            success: false,
+            details: `✗ Test failed\n\nCould not find button info in viewport context.`,
+            data
+          };
+        }
+
         // Check if clicked coordinates are INSIDE the button bounds
-        const clickedInsideButton = 
-          clickX >= buttonInfo.left && 
-          clickX <= buttonInfo.right && 
-          clickY >= buttonInfo.top && 
-          clickY <= buttonInfo.bottom;
+        const clickedInsideButton =
+          clickX >= (buttonInfo.left || 0) &&
+          clickX <= (buttonInfo.right || 0) &&
+          clickY >= (buttonInfo.top || 0) &&
+          clickY <= (buttonInfo.bottom || 0);
 
         // Calculate distance from button center
+        const centerX = buttonInfo.centerX || 0;
+        const centerY = buttonInfo.centerY || 0;
         const distance = Math.sqrt(
-          Math.pow(clickX - buttonInfo.centerX, 2) + 
-          Math.pow(clickY - buttonInfo.centerY, 2)
+          Math.pow(clickX - centerX, 2) +
+          Math.pow(clickY - centerY, 2)
         );
 
         return {
@@ -712,7 +804,7 @@ INSTRUCTIONS:
           duration,
           screenshot: testImage,
           clickedAt: { x: Math.round(clickX), y: Math.round(clickY) },
-          buttonCenter: { x: Math.round(buttonInfo.centerX), y: Math.round(buttonInfo.centerY) },
+          buttonCenter: { x: Math.round(centerX), y: Math.round(centerY) },
           details: `${clickedInsideButton ? '✓' : '✗'} Vision + Function Calling ${clickedInsideButton ? 'Working!' : 'Failed'}\n\n` +
             `Test Type: True vision test - Atlas Sidebar viewport button\n` +
             `Target: 📐 Viewport Information button\n` +
@@ -720,16 +812,16 @@ INSTRUCTIONS:
             `${qwenWorkaroundApplied ? '🔧 Qwen Workaround Applied: Coordinates were formatted as array [x,y] and have been corrected.\n\n' : ''}` +
             `Tool Call: ${toolCall.function?.name}\n` +
             `AI Clicked: (${Math.round(clickX)}, ${Math.round(clickY)})\n` +
-            `Button Bounds: (${Math.round(buttonInfo.left)}, ${Math.round(buttonInfo.top)}) to (${Math.round(buttonInfo.right)}, ${Math.round(buttonInfo.bottom)})\n` +
-            `Button Center: (${Math.round(buttonInfo.centerX)}, ${Math.round(buttonInfo.centerY)})\n` +
+            `Button Bounds: (${Math.round(buttonInfo.left || 0)}, ${Math.round(buttonInfo.top || 0)}) to (${Math.round(buttonInfo.right || 0)}, ${Math.round(buttonInfo.bottom || 0)})\n` +
+            `Button Center: (${Math.round(centerX)}, ${Math.round(centerY)})\n` +
             `Distance from Center: ${Math.round(distance)}px\n` +
-            `Button Size: ${Math.round(buttonInfo.width)}x${Math.round(buttonInfo.height)}px\n` +
+            `Button Size: ${Math.round(buttonInfo.width || 0)}x${Math.round(buttonInfo.height || 0)}px\n` +
             `Viewport: ${viewportInfo.width}x${viewportInfo.height}\n\n` +
             `${clickedInsideButton ? '✅ AI successfully found and clicked the viewport button!' : '❌ AI clicked outside the button bounds'}\n\n` +
             `📸 Screenshot of Atlas Sidebar available below\n` +
             `🐛 Check browser console for detailed debug logs`,
           data
-        };
+        } as any;
       } else {
         return {
           name: 'Vision + Function Calling',
@@ -768,13 +860,36 @@ INSTRUCTIONS:
 
       <div className="settings-content">
         <div className="setting-group">
+          <label>Preferred Language</label>
+          <select
+            value={settings.preferredLanguage || 'English'}
+            onChange={(e) => setSettings({ ...settings, preferredLanguage: e.target.value })}
+            className="model-select"
+          >
+            <option value="English">English</option>
+            <option value="Spanish">Spanish (Español)</option>
+            <option value="French">French (Français)</option>
+            <option value="German">German (Deutsch)</option>
+            <option value="Italian">Italian (Italiano)</option>
+            <option value="Portuguese">Portuguese (Português)</option>
+            <option value="Chinese (Simplified)">Chinese (Simplified) (简体中文)</option>
+            <option value="Japanese">Japanese (日本語)</option>
+            <option value="Korean">Korean (한국어)</option>
+            <option value="Russian">Russian (Русский)</option>
+            <option value="Hindi">Hindi (हिन्दी)</option>
+            <option value="Arabic">Arabic (العربية)</option>
+          </select>
+          <p className="help-text">The AI will strictly respond in this language.</p>
+        </div>
+
+        <div className="setting-group">
           <label>AI Provider</label>
           <select
             value={settings.provider}
             onChange={(e) => {
               const newProvider = e.target.value as 'google' | 'local';
-              setSettings({ 
-                ...settings, 
+              setSettings({
+                ...settings,
                 provider: newProvider,
                 // Set default model based on provider
                 model: newProvider === 'google' ? 'gemini-2.5-pro' : 'auto',
@@ -806,21 +921,87 @@ INSTRUCTIONS:
               <br />
               • vLLM: <code>http://localhost:8000/v1/chat/completions</code>
             </p>
+
+            {/* Model Detection */}
+            <div style={{ marginTop: '12px' }}>
+              <button
+                onClick={detectModel}
+                disabled={detectingModel || !settings.localLLMEndpoint}
+                style={{
+                  padding: '8px 16px',
+                  background: '#2563eb',
+                  color: '#fff',
+                  border: 'none',
+                  borderRadius: '4px',
+                  cursor: detectingModel || !settings.localLLMEndpoint ? 'not-allowed' : 'pointer',
+                  opacity: detectingModel || !settings.localLLMEndpoint ? 0.5 : 1,
+                  fontSize: '13px'
+                }}
+              >
+                {detectingModel ? 'Detecting...' : '🔍 Detect Model from LM Studio'}
+              </button>
+
+              {detectedModel && (
+                <div style={{
+                  marginTop: '12px',
+                  padding: '12px',
+                  background: '#1a3a1a',
+                  border: '1px solid #2d5a2d',
+                  borderRadius: '4px',
+                  fontSize: '13px'
+                }}>
+                  <div style={{ color: '#4ade80', marginBottom: '6px', fontWeight: 500 }}>
+                    ✓ Model Detected
+                  </div>
+                  <div style={{ color: '#a0a0a0' }}>
+                    <strong style={{ color: '#fff' }}>{detectedModel.displayName}</strong>
+                    <br />
+                    Model ID: <code style={{ fontSize: '12px', background: '#2a2a2a', padding: '2px 6px', borderRadius: '3px' }}>{detectedModel.name}</code>
+                    <br />
+                    Tool Format: <code style={{ fontSize: '12px', background: '#2a2a2a', padding: '2px 6px', borderRadius: '3px' }}>{detectedModel.format}</code>
+                  </div>
+                </div>
+              )}
+            </div>
           </div>
         )}
 
         {settings.provider === 'local' && (
           <div className="setting-group">
-            <label>Model Name (Optional)</label>
-            <input
-              type="text"
-              value={settings.model === 'auto' || settings.model === 'custom' ? '' : settings.model}
-              onChange={(e) => setSettings({ ...settings, model: e.target.value || 'auto' })}
-              placeholder="Leave empty for auto-detect"
-              className="api-key-input"
-            />
+            <label>Model Name</label>
+
+            {availableModels.length > 0 && (
+              <select
+                value={availableModels.includes(settings.model) ? settings.model : 'custom'}
+                onChange={(e) => {
+                  if (e.target.value === 'custom') {
+                    setSettings({ ...settings, model: 'custom' });
+                  } else {
+                    setSettings({ ...settings, model: e.target.value });
+                  }
+                }}
+                className="model-select"
+                style={{ marginBottom: settings.model === 'custom' ? '10px' : '0' }}
+              >
+                {availableModels.map(m => <option key={m} value={m}>{m}</option>)}
+                <option value="custom">Custom / Manual Entry</option>
+              </select>
+            )}
+
+            {(availableModels.length === 0 || settings.model === 'custom') && (
+              <input
+                type="text"
+                value={settings.model === 'custom' || settings.model === 'auto' ? '' : settings.model}
+                onChange={(e) => setSettings({ ...settings, model: e.target.value || 'custom' })}
+                placeholder={availableModels.length === 0 ? "Leave empty for auto-detect" : "Enter model ID manually"}
+                className="api-key-input"
+              />
+            )}
+
             <p className="help-text">
-              Optional: Specify model name if your endpoint requires it. Leave empty to auto-detect from endpoint.
+              {availableModels.length > 0
+                ? "Select a model from the list or choose Custom to enter manually."
+                : "Optional: Specify model name if your endpoint requires it. Leave empty to auto-detect from endpoint."}
             </p>
           </div>
         )}
@@ -1049,11 +1230,10 @@ INSTRUCTIONS:
                       background: '#1a1a1a',
                       padding: '15px',
                       borderRadius: '8px',
-                      borderLeft: `4px solid ${
-                        result.status === 'pass' ? '#4caf50' :
+                      borderLeft: `4px solid ${result.status === 'pass' ? '#4caf50' :
                         result.status === 'fail' ? '#f44336' :
-                        result.status === 'running' ? '#ff9800' : '#777'
-                      }`
+                          result.status === 'running' ? '#ff9800' : '#777'
+                        }`
                     }}>
                       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '8px' }}>
                         <strong style={{ fontSize: '14px' }}>{result.name}</strong>
@@ -1063,14 +1243,14 @@ INSTRUCTIONS:
                           fontSize: '12px',
                           fontWeight: 'bold',
                           background: result.status === 'pass' ? '#4caf50' :
-                                    result.status === 'fail' ? '#f44336' :
-                                    result.status === 'running' ? '#ff9800' : '#777',
+                            result.status === 'fail' ? '#f44336' :
+                              result.status === 'running' ? '#ff9800' : '#777',
                           color: 'white'
                         }}>
                           {result.status === 'pass' ? '✓ PASS' :
-                           result.status === 'fail' ? '✗ FAIL' :
-                           result.status === 'running' ? '⏳ Running' :
-                           result.status === 'partial' ? '⚠ Partial' : '○ Pending'}
+                            result.status === 'fail' ? '✗ FAIL' :
+                              result.status === 'running' ? '⏳ Running' :
+                                result.status === 'partial' ? '⚠ Partial' : '○ Pending'}
                         </span>
                       </div>
                       {result.duration && (

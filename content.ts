@@ -4,10 +4,10 @@
 function highlightElement(element: Element, coordinates: { x: number; y: number }) {
   const originalOutline = (element as HTMLElement).style.outline;
   const originalBg = (element as HTMLElement).style.backgroundColor;
-  
+
   (element as HTMLElement).style.outline = '3px solid #007AFF';
   (element as HTMLElement).style.backgroundColor = 'rgba(0, 122, 255, 0.1)';
-  
+
   // Create a visual click indicator at the coordinates
   const indicator = document.createElement('div');
   indicator.style.cssText = `
@@ -25,7 +25,7 @@ function highlightElement(element: Element, coordinates: { x: number; y: number 
     z-index: 999999;
     animation: atlasClickPulse 0.6s ease-out;
   `;
-  
+
   // Add animation keyframes if not already present
   if (!document.getElementById('atlas-click-animation')) {
     const style = document.createElement('style');
@@ -38,9 +38,9 @@ function highlightElement(element: Element, coordinates: { x: number; y: number 
     `;
     document.head.appendChild(style);
   }
-  
+
   document.body.appendChild(indicator);
-  
+
   setTimeout(() => {
     (element as HTMLElement).style.outline = originalOutline;
     (element as HTMLElement).style.backgroundColor = originalBg;
@@ -49,13 +49,85 @@ function highlightElement(element: Element, coordinates: { x: number; y: number 
 }
 
 /**
- * Show blue automation border around viewport
- * Indicates AI is actively controlling this tab
+ * Show blue automation border around viewport, click shield, and emergency stop button.
+ * Indicates AI is actively controlling this tab and protects the session.
  */
 function showAutomationBorder(): void {
-  // Remove existing border if any
+  // Remove existing overlays if any
   hideAutomationBorder();
 
+  // 1. CLICK BLOCKER (SHIELD)
+  // Transparent overlay that catches all physical clicks to prevent user interference
+  const shield = document.createElement('div');
+  shield.id = 'atlas-click-blocker';
+  shield.style.cssText = `
+    position: fixed;
+    top: 0;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    pointer-events: auto;
+    z-index: 2147483645;
+    background: transparent;
+    cursor: wait;
+  `;
+  document.body.appendChild(shield);
+
+  // 2. EMERGENCY STOP BUTTON
+  // Floating button for the user to halt automation immediately tasks
+  const stopButton = document.createElement('button');
+  stopButton.id = 'atlas-stop-button';
+  stopButton.innerHTML = `
+    <span style="font-weight: bold; margin-right: 8px;">🛑</span> STOP AI AGENT
+  `;
+  stopButton.style.cssText = `
+    position: fixed;
+    bottom: 30px;
+    left: 50%;
+    transform: translateX(-50%);
+    z-index: 2147483647;
+    background: #EF4444;
+    color: white;
+    border: 2px solid rgba(255, 255, 255, 0.2);
+    padding: 12px 24px;
+    border-radius: 9999px;
+    font-family: inherit;
+    font-size: 14px;
+    font-weight: 600;
+    cursor: pointer;
+    box-shadow: 0 4px 20px rgba(0, 0, 0, 0.3), 0 0 10px rgba(239, 68, 68, 0.5);
+    pointer-events: auto;
+    transition: all 0.2s cubic-bezier(0.4, 0, 0.2, 1);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    text-transform: uppercase;
+    letter-spacing: 0.5px;
+  `;
+
+  stopButton.onmouseover = () => {
+    stopButton.style.background = '#DC2626';
+    stopButton.style.transform = 'translateX(-50%) translateY(-2px)';
+    stopButton.style.boxShadow = '0 6px 25px rgba(0, 0, 0, 0.4), 0 0 15px rgba(239, 68, 68, 0.7)';
+  };
+  stopButton.onmouseout = () => {
+    stopButton.style.background = '#EF4444';
+    stopButton.style.transform = 'translateX(-50%)';
+    stopButton.style.boxShadow = '0 4px 20px rgba(0, 0, 0, 0.3), 0 0 10px rgba(239, 68, 68, 0.5)';
+  };
+
+  stopButton.onclick = (e) => {
+    e.stopPropagation();
+    console.log('[Atlas] User clicked emergency STOP');
+    chrome.runtime.sendMessage({ type: 'STOP_AUTOMATION' });
+    stopButton.innerHTML = 'STOPPING...';
+    stopButton.style.opacity = '0.7';
+    stopButton.disabled = true;
+  };
+
+  document.body.appendChild(stopButton);
+
+  // 3. THE BORDER (EXISTING)
   const border = document.createElement('div');
   border.id = 'atlas-automation-border';
   border.style.cssText = `
@@ -66,10 +138,10 @@ function showAutomationBorder(): void {
     bottom: 0;
     pointer-events: none;
     z-index: 2147483646;
-    border: 4px solid rgba(59, 130, 246, 0.8);
+    border: 5px solid rgba(59, 130, 246, 0.8);
     box-shadow: 
-      inset 0 0 20px rgba(59, 130, 246, 0.3),
-      0 0 20px rgba(59, 130, 246, 0.3);
+      inset 0 0 25px rgba(59, 130, 246, 0.4),
+      0 0 25px rgba(59, 130, 246, 0.4);
     animation: atlasAutomationPulse 2s ease-in-out infinite;
   `;
 
@@ -82,33 +154,37 @@ function showAutomationBorder(): void {
         0%, 100% {
           border-color: rgba(59, 130, 246, 0.8);
           box-shadow: 
-            inset 0 0 20px rgba(59, 130, 246, 0.3),
-            0 0 20px rgba(59, 130, 246, 0.3);
+            inset 0 0 25px rgba(59, 130, 246, 0.4),
+            0 0 25px rgba(59, 130, 246, 0.4);
         }
         50% {
           border-color: rgba(59, 130, 246, 1);
           box-shadow: 
-            inset 0 0 30px rgba(59, 130, 246, 0.5),
-            0 0 30px rgba(59, 130, 246, 0.5);
+            inset 0 0 40px rgba(59, 130, 246, 0.6),
+            0 0 40px rgba(59, 130, 246, 0.6);
         }
       }
     `;
     document.head.appendChild(style);
   }
-  
+
   document.body.appendChild(border);
-  
-  console.log('[Atlas] Automation border shown');
+
+  console.log('[Atlas] Automation border and safety UI shown');
 }
 
 /**
- * Hide automation border
+ * Hide automation border and safety UI components
  */
 function hideAutomationBorder(): void {
   const border = document.getElementById('atlas-automation-border');
-  if (border) {
-    border.remove();
-  }
+  if (border) border.remove();
+
+  const shield = document.getElementById('atlas-click-blocker');
+  if (shield) shield.remove();
+
+  const stopButton = document.getElementById('atlas-stop-button');
+  if (stopButton) stopButton.remove();
 }
 
 /**
@@ -143,7 +219,7 @@ function showAICursor(x: number, y: number): void {
       <circle cx="4" cy="4" r="3" fill="none" stroke="#EF4444" stroke-width="1.5" opacity="0.8"/>
     </svg>
   `;
-  
+
   cursor.style.cssText = `
     position: fixed;
     left: ${x}px;
@@ -194,9 +270,9 @@ function showAICursor(x: number, y: number): void {
     `;
     document.head.appendChild(style);
   }
-  
+
   document.body.appendChild(cursor);
-  
+
   console.log(`[Atlas] AI cursor shown at (${x}, ${y})`);
 }
 
@@ -232,10 +308,10 @@ function showAICursorTemporarily(x: number, y: number, durationMs: number = 1500
 function hideAutomationOverlaysForScreenshot(): void {
   const border = document.getElementById('atlas-automation-border');
   const cursor = document.getElementById('atlas-ai-cursor');
-  
+
   if (border) border.style.display = 'none';
   if (cursor) cursor.style.display = 'none';
-  
+
   console.log('[Atlas] Overlays hidden for screenshot');
 }
 
@@ -245,10 +321,10 @@ function hideAutomationOverlaysForScreenshot(): void {
 function restoreAutomationOverlays(): void {
   const border = document.getElementById('atlas-automation-border');
   const cursor = document.getElementById('atlas-ai-cursor');
-  
+
   if (border) border.style.display = '';
   if (cursor) cursor.style.display = '';
-  
+
   console.log('[Atlas] Overlays restored after screenshot');
 }
 
@@ -354,7 +430,7 @@ function extractAllInteractiveElements(): {
 
   const elements = document.querySelectorAll(selectors.join(', '));
   const allElements: any[] = [];
-  
+
   let visibleCount = 0;
   let aboveCount = 0;
   let belowCount = 0;
@@ -415,6 +491,10 @@ function extractAllInteractiveElements(): {
       if (classes.length) selector += `.${classes.join('.')}`;
     }
 
+    // Set interactive ID for Set-of-Marks lookup during action execution
+    const interactiveId = idx + 1;
+    htmlEl.setAttribute('data-atlas-element-id', interactiveId.toString());
+
     // Get text content
     let text = '';
     if (htmlEl instanceof HTMLInputElement || htmlEl instanceof HTMLTextAreaElement) {
@@ -425,7 +505,7 @@ function extractAllInteractiveElements(): {
     text = text.slice(0, 50);
 
     allElements.push({
-      id: idx + 1,
+      id: interactiveId,
       tagName: htmlEl.tagName,
       type: (htmlEl as HTMLInputElement).type || undefined,
       text: text,
@@ -479,9 +559,9 @@ function extractAllInteractiveElements(): {
 
 // Execute actions on the page
 async function executePageAction(
-  action: string, 
-  target?: string, 
-  value?: string, 
+  action: string,
+  target?: string,
+  value?: string,
   selector?: string,
   coordinates?: { x: number; y: number },
   direction?: string,
@@ -495,18 +575,25 @@ async function executePageAction(
       case 'click':
         // Support both selector and coordinate-based clicking
         if (selector || target) {
-          const element = document.querySelector(selector || target!);
+          let elementSelector = selector || target!;
+
+          // Handle specific element Set-of-Marks ID (numeric)
+          if (!isNaN(Number(elementSelector))) {
+            elementSelector = `[data-atlas-element-id="${elementSelector}"]`;
+          }
+
+          const element = document.querySelector(elementSelector);
           if (element) {
             const rect = element.getBoundingClientRect();
             const clickX = rect.left + rect.width / 2;
             const clickY = rect.top + rect.height / 2;
-            
+
             // SHOW RED AI CURSOR BEFORE CLICKING
             showAICursorTemporarily(clickX, clickY, 1500);
-            
+
             // Small delay to let user see the cursor
             await new Promise(resolve => setTimeout(resolve, 300));
-            
+
             ['mousedown', 'mouseup', 'click'].forEach(eventType => {
               const event = new MouseEvent(eventType, {
                 bubbles: true,
@@ -517,17 +604,17 @@ async function executePageAction(
               });
               element.dispatchEvent(event);
             });
-            
+
             // Visual feedback (blue circle)
             highlightElement(element, coordinates || { x: clickX, y: clickY });
-            
+
             return { success: true, message: `Clicked element: ${selector || target}`, element: element.tagName };
           }
           return { success: false, message: `Element not found: ${selector || target}` };
         } else if (coordinates) {
           // SHOW RED AI CURSOR BEFORE CLICKING
           showAICursorTemporarily(coordinates.x, coordinates.y, 1500);
-          
+
           // Small delay to let user see the cursor
           await new Promise(resolve => setTimeout(resolve, 300));
 
@@ -587,7 +674,7 @@ async function executePageAction(
           }
 
           if (element && (element.tagName === 'INPUT' || element.tagName === 'TEXTAREA' ||
-                         element.getAttribute('contenteditable') === 'true')) {
+            element.getAttribute('contenteditable') === 'true')) {
 
             // Click the element first to ensure it receives focus
             const rect = element.getBoundingClientRect();
@@ -783,7 +870,7 @@ async function executePageAction(
           return { success: true, message: `Pressed ${keyToPress} key` };
         }
         return { success: false, message: 'No focused element to send key to' };
-      
+
       case 'clear_input':
         // Clear the currently focused input field
         const activeEl = document.activeElement as HTMLInputElement;
@@ -801,12 +888,12 @@ async function executePageAction(
           return { success: true, message: 'Cleared input field' };
         }
         return { success: false, message: 'No input field focused to clear' };
-      
+
       case 'key_combination':
         // Press a combination of keys like ["Control", "A"] or ["Enter"]
         const keysList = keys || ['Enter'];
         const targetEl = document.activeElement || document.body;
-        
+
         // Hold down all keys except the last one
         for (let i = 0; i < keysList.length - 1; i++) {
           const k = keysList[i];
@@ -817,13 +904,13 @@ async function executePageAction(
             cancelable: true
           }));
         }
-        
+
         // Press the last key
         const lastKey = keysList[keysList.length - 1];
         targetEl.dispatchEvent(new KeyboardEvent('keydown', { key: lastKey, code: lastKey, bubbles: true }));
         targetEl.dispatchEvent(new KeyboardEvent('keypress', { key: lastKey, code: lastKey, bubbles: true }));
         targetEl.dispatchEvent(new KeyboardEvent('keyup', { key: lastKey, code: lastKey, bubbles: true }));
-        
+
         // Release all held keys in reverse order
         for (let i = keysList.length - 2; i >= 0; i--) {
           const k = keysList[i];
@@ -834,9 +921,9 @@ async function executePageAction(
             cancelable: true
           }));
         }
-        
+
         return { success: true, message: `Pressed key combination: ${keysList.join('+')}` };
-      
+
       case 'hover':
         // Hover at specific coordinates
         if (coordinates) {
@@ -861,7 +948,7 @@ async function executePageAction(
           return { success: false, message: `No element at (${coordinates.x}, ${coordinates.y})` };
         }
         return { success: false, message: 'Coordinates required for hover' };
-      
+
       case 'drag_drop':
         // Drag and drop from coordinates to destination
         if (coordinates && destination) {

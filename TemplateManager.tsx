@@ -13,30 +13,40 @@ import {
 } from './commandTemplates';
 
 export interface TemplateManagerProps {
-  onUseTemplate: (prompt: string) => void;
+  onUseTemplate: (prompt: string, template: CommandTemplate) => void;
   onClose: () => void;
   isOpen: boolean;
+  initialCreateMode?: boolean;
 }
 
-export function TemplateManager({ onUseTemplate, onClose, isOpen }: TemplateManagerProps) {
+export function TemplateManager({ onUseTemplate, onClose, isOpen, initialCreateMode = false }: TemplateManagerProps) {
   const [templates, setTemplates] = useState<CommandTemplate[]>([]);
   const [selectedTemplate, setSelectedTemplate] = useState<CommandTemplate | null>(null);
   const [variableValues, setVariableValues] = useState<Record<string, string>>({});
-  const [showCreateForm, setShowCreateForm] = useState(false);
-  const [newTemplate, setNewTemplate] = useState({
+  const [showCreateForm, setShowCreateForm] = useState(initialCreateMode);
+  const [newTemplate, setNewTemplate] = useState<{
+    name: string;
+    description: string;
+    icon: string;
+    template: string;
+    category: 'custom';
+    requiresBrowserTools: boolean;
+  }>({
     name: '',
     description: '',
     icon: '📝',
     template: '',
-    category: 'custom' as const
+    category: 'custom',
+    requiresBrowserTools: false
   });
 
   // Load templates
   useEffect(() => {
     if (isOpen) {
       loadTemplates();
+      setShowCreateForm(initialCreateMode);
     }
-  }, [isOpen]);
+  }, [isOpen, initialCreateMode]);
 
   const loadTemplates = async () => {
     const allTemplates = await getAllTemplates();
@@ -65,7 +75,7 @@ export function TemplateManager({ onUseTemplate, onClose, isOpen }: TemplateMana
 
     try {
       const interpolated = await interpolateTemplate(selectedTemplate.template, variableValues);
-      onUseTemplate(interpolated);
+      onUseTemplate(interpolated, selectedTemplate);
       onClose();
     } catch (e) {
       console.error('[Template] Error using template:', e);
@@ -84,7 +94,8 @@ export function TemplateManager({ onUseTemplate, onClose, isOpen }: TemplateMana
         description: '',
         icon: '📝',
         template: '',
-        category: 'custom'
+        category: 'custom',
+        requiresBrowserTools: false
       });
     } catch (e) {
       console.error('[Template] Error creating template:', e);
@@ -126,9 +137,9 @@ export function TemplateManager({ onUseTemplate, onClose, isOpen }: TemplateMana
     >
       <div
         style={{
-          width: '700px',
-          maxWidth: '90vw',
-          height: '600px',
+          width: '900px',
+          maxWidth: '95vw',
+          height: '650px',
           maxHeight: '90vh',
           background: '#1e1e1e',
           borderRadius: '12px',
@@ -180,48 +191,51 @@ export function TemplateManager({ onUseTemplate, onClose, isOpen }: TemplateMana
           overflow: 'hidden'
         }}>
           {/* Template List */}
-          <div style={{
-            width: '300px',
-            borderRight: '1px solid #333',
-            overflow: 'auto'
-          }}>
-            {templates.map(template => (
-              <div
-                key={template.id}
-                onClick={() => {
-                  setSelectedTemplate(template);
-                  setShowCreateForm(false);
-                }}
-                style={{
-                  padding: '12px 16px',
-                  background: selectedTemplate?.id === template.id ? '#2a2a2a' : 'transparent',
-                  borderLeft: selectedTemplate?.id === template.id ? '3px solid #4a9eff' : '3px solid transparent',
-                  cursor: 'pointer',
-                  transition: 'background 0.15s'
-                }}
-                onMouseEnter={(e) => {
-                  if (selectedTemplate?.id !== template.id) {
-                    e.currentTarget.style.background = '#252525';
-                  }
-                }}
-                onMouseLeave={(e) => {
-                  if (selectedTemplate?.id !== template.id) {
-                    e.currentTarget.style.background = 'transparent';
-                  }
-                }}
-              >
-                <div style={{ display: 'flex', alignItems: 'center', gap: '8px', marginBottom: '4px' }}>
-                  <span style={{ fontSize: '18px' }}>{template.icon}</span>
-                  <span style={{ fontSize: '13px', fontWeight: '500', color: '#e0e0e0' }}>
-                    {template.name}
-                  </span>
+          {!showCreateForm && (
+            <div style={{
+              width: '260px',
+              borderRight: '1px solid #333',
+              overflow: 'auto',
+              flexShrink: 0
+            }}>
+              {templates.map(template => (
+                <div
+                  key={template.id}
+                  onClick={() => {
+                    setSelectedTemplate(template);
+                    setShowCreateForm(false);
+                  }}
+                  style={{
+                    padding: '12px 16px',
+                    background: selectedTemplate?.id === template.id ? '#2a2a2a' : 'transparent',
+                    borderLeft: selectedTemplate?.id === template.id ? '3px solid #4a9eff' : '3px solid transparent',
+                    cursor: 'pointer',
+                    transition: 'background 0.15s'
+                  }}
+                  onMouseEnter={(e) => {
+                    if (selectedTemplate?.id !== template.id) {
+                      e.currentTarget.style.background = '#252525';
+                    }
+                  }}
+                  onMouseLeave={(e) => {
+                    if (selectedTemplate?.id !== template.id) {
+                      e.currentTarget.style.background = 'transparent';
+                    }
+                  }}
+                >
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '8px', marginBottom: '4px' }}>
+                    <span style={{ fontSize: '18px' }}>{template.icon}</span>
+                    <span style={{ fontSize: '13px', fontWeight: '500', color: '#e0e0e0' }}>
+                      {template.name}
+                    </span>
+                  </div>
+                  <div style={{ fontSize: '11px', color: '#888', paddingLeft: '26px' }}>
+                    {template.description}
+                  </div>
                 </div>
-                <div style={{ fontSize: '11px', color: '#888', paddingLeft: '26px' }}>
-                  {template.description}
-                </div>
-              </div>
-            ))}
-          </div>
+              ))}
+            </div>
+          )}
 
           {/* Template Details / Create Form */}
           <div style={{
@@ -230,9 +244,10 @@ export function TemplateManager({ onUseTemplate, onClose, isOpen }: TemplateMana
             overflow: 'auto'
           }}>
             {showCreateForm ? (
-              <div>
-                <h3 style={{ marginTop: 0, fontSize: '16px', color: '#e0e0e0' }}>Create Template</h3>
-                <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
+              <div style={{ display: 'flex', flexDirection: 'column', height: '100%' }}>
+                <h3 style={{ marginTop: 0, fontSize: '18px', color: '#e0e0e0', marginBottom: '20px' }}>Create New Template</h3>
+
+                <div style={{ display: 'flex', flexDirection: 'column', gap: '16px', flex: 1 }}>
                   <div>
                     <label style={{ fontSize: '12px', color: '#888', marginBottom: '4px', display: 'block' }}>
                       Name
@@ -242,14 +257,15 @@ export function TemplateManager({ onUseTemplate, onClose, isOpen }: TemplateMana
                       value={newTemplate.name}
                       onChange={(e) => setNewTemplate({ ...newTemplate, name: e.target.value })}
                       placeholder="My Template"
+                      autoFocus
                       style={{
                         width: '100%',
-                        padding: '8px',
+                        padding: '10px',
                         background: '#252525',
                         color: '#e0e0e0',
                         border: '1px solid #444',
-                        borderRadius: '4px',
-                        fontSize: '13px'
+                        borderRadius: '6px',
+                        fontSize: '14px'
                       }}
                     />
                   </div>
@@ -264,53 +280,99 @@ export function TemplateManager({ onUseTemplate, onClose, isOpen }: TemplateMana
                       placeholder="What does this template do?"
                       style={{
                         width: '100%',
-                        padding: '8px',
+                        padding: '10px',
                         background: '#252525',
                         color: '#e0e0e0',
                         border: '1px solid #444',
-                        borderRadius: '4px',
-                        fontSize: '13px'
+                        borderRadius: '6px',
+                        fontSize: '14px'
                       }}
                     />
                   </div>
-                  <div>
+                  <div style={{ flex: 1, display: 'flex', flexDirection: 'column' }}>
                     <label style={{ fontSize: '12px', color: '#888', marginBottom: '4px', display: 'block' }}>
-                      Template
+                      Template Content
                     </label>
                     <textarea
                       value={newTemplate.template}
                       onChange={(e) => setNewTemplate({ ...newTemplate, template: e.target.value })}
                       placeholder="Use {{variables}} like {{page}}, {{selection}}, {{custom:default}}"
-                      rows={8}
                       style={{
+                        flex: 1,
                         width: '100%',
-                        padding: '8px',
+                        padding: '12px',
                         background: '#252525',
                         color: '#e0e0e0',
                         border: '1px solid #444',
-                        borderRadius: '4px',
-                        fontSize: '12px',
+                        borderRadius: '6px',
+                        fontSize: '13px',
                         fontFamily: 'monospace',
-                        resize: 'vertical'
+                        resize: 'none',
+                        minHeight: '200px'
                       }}
                     />
                   </div>
-                  <button
-                    onClick={handleCreateTemplate}
-                    disabled={!newTemplate.name || !newTemplate.template}
-                    style={{
-                      padding: '10px',
-                      background: newTemplate.name && newTemplate.template ? '#4CAF50' : '#333',
-                      color: '#fff',
-                      border: 'none',
-                      borderRadius: '6px',
-                      cursor: newTemplate.name && newTemplate.template ? 'pointer' : 'not-allowed',
-                      fontSize: '13px',
-                      fontWeight: '500'
-                    }}
-                  >
-                    Create Template
-                  </button>
+
+                  {/* Smart Mode Checkbox */}
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '8px', padding: '4px 0' }}>
+                    <input
+                      type="checkbox"
+                      id="requiresBrowserTools"
+                      checked={newTemplate.requiresBrowserTools}
+                      onChange={(e) => setNewTemplate({ ...newTemplate, requiresBrowserTools: e.target.checked })}
+                      style={{ cursor: 'pointer', width: '16px', height: '16px' }}
+                    />
+                    <label
+                      htmlFor="requiresBrowserTools"
+                      style={{ fontSize: '13px', color: '#e0e0e0', cursor: 'pointer', userSelect: 'none' }}
+                    >
+                      Requires Browser Tools
+                      <span style={{ display: 'block', fontSize: '11px', color: '#888' }}>
+                        Automatically ask to enable automation for this template
+                      </span>
+                    </label>
+                  </div>
+
+                  <div style={{
+                    display: 'flex',
+                    gap: '12px',
+                    paddingTop: '10px',
+                    borderTop: '1px solid #333'
+                  }}>
+                    <button
+                      onClick={() => setShowCreateForm(false)}
+                      style={{
+                        flex: 1,
+                        padding: '12px',
+                        background: 'transparent',
+                        color: '#aaa',
+                        border: '1px solid #444',
+                        borderRadius: '6px',
+                        cursor: 'pointer',
+                        fontSize: '14px',
+                        fontWeight: '500'
+                      }}
+                    >
+                      Cancel
+                    </button>
+                    <button
+                      onClick={handleCreateTemplate}
+                      disabled={!newTemplate.name || !newTemplate.template}
+                      style={{
+                        flex: 2,
+                        padding: '12px',
+                        background: newTemplate.name && newTemplate.template ? '#4CAF50' : '#333',
+                        color: '#fff',
+                        border: 'none',
+                        borderRadius: '6px',
+                        cursor: newTemplate.name && newTemplate.template ? 'pointer' : 'not-allowed',
+                        fontSize: '14px',
+                        fontWeight: '500'
+                      }}
+                    >
+                      Create Template
+                    </button>
+                  </div>
                 </div>
               </div>
             ) : selectedTemplate ? (

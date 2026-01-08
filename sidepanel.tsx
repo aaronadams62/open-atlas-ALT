@@ -1,14 +1,14 @@
 // Force rebuild - Test button added
 import { useState, useEffect, useRef } from 'react';
 import { createRoot } from 'react-dom/client';
-import ReactMarkdown from 'react-markdown';
-import remarkGfm from 'remark-gfm';
-import type { Settings, MCPClient, Message, ContextUsage, ChatSession } from './types';
+import type { MCPClient, Message, ContextUsage } from './types';
+import { ChatHeader } from './components/ChatHeader';
+import { ChatMessages } from './components/ChatMessages';
+import { ChatInput } from './components/ChatInput';
 import { GeminiResponseSchema } from './types';
 import { stepCountIs } from 'ai';
-import { streamWithLocalLLMBrowserTools } from './localBrowserTools';
 import { runAllTests, type TestResult } from './browserTests';
-import { estimateTokenUsage } from './browserToolsCommon';
+import { estimateTokenUsage } from './browserTools';
 import { detectModelType } from './tokenCounter';
 import { ConfirmationModal } from './ConfirmationModal';
 import { ContextUsageBar } from './ContextUsageBar';
@@ -16,141 +16,23 @@ import { LLMMetricsPanel } from './LLMMetricsPanel';
 import { ModelSelector } from './ModelSelector';
 import { useLLMMetrics } from './useLLMMetrics';
 import { CitationFormatter, type Citation } from './CitationFormatter';
-import { QuickActions, type QuickAction } from './QuickActions';
+import { type QuickAction } from './QuickActions';
 import { CommandPalette, type Command } from './CommandPalette';
 import { TemplateManager } from './TemplateManager';
+import { TemplateAutocomplete } from './components/TemplateAutocomplete';
+import { getAllTemplates, type CommandTemplate } from './commandTemplates';
 import { AutomateTab, type AutomationJob } from './AutomateTab';
-import { FileAttachmentsInline, type AttachedFile } from './FileAttachmentsInline';
+import { type AttachedFile } from './types';
+import { useSettings } from './hooks/useSettings';
+import { useChatSession } from './hooks/useChatSession';
+import { useChatMessages } from './hooks/useChatMessages';
+import { useChatInput } from './hooks/useChatInput';
+import { useBrowserTools } from './hooks/useBrowserTools';
+import { streamGoogle as streamGoogleService } from './services/GoogleStreamingService';
+import { streamLocalLLM as streamLocalLLMService } from './services/LocalLLMStreamingService';
+import { streamWithBrowserTools } from './browserTools';
 
-// Custom component to handle link clicks - opens in new tab
-const LinkComponent = ({ href, children }: { href?: string; children?: React.ReactNode }) => {
-  const handleLinkClick = (e: React.MouseEvent) => {
-    e.preventDefault();
-    if (href && (href.startsWith('http://') || href.startsWith('https://'))) {
-      chrome.tabs.create({ url: href });
-    }
-  };
 
-  return (
-    <a
-      href={href}
-      onClick={handleLinkClick}
-      style={{ color: '#2563eb', textDecoration: 'underline', cursor: 'pointer' }}
-      title={href}
-      target="_blank"
-      rel="noopener noreferrer"
-    >
-      {children}
-    </a>
-  );
-};
-
-// Component to parse and display assistant messages with better formatting
-const MessageParser = ({ content }: { content: string }) => {
-  // First, split by inline screenshots
-  const parts = content.split(/(\[INLINE_SCREENSHOT:.*?\])/);
-  
-  return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
-      {parts.map((part, idx) => {
-        // Check if this part is an inline screenshot
-        const screenshotMatch = part.match(/\[INLINE_SCREENSHOT:(.*?)\]/);
-        if (screenshotMatch) {
-          const screenshotUrl = screenshotMatch[1];
-          return (
-            <div key={idx} style={{ marginTop: '8px', marginBottom: '8px' }}>
-              <img
-                src={screenshotUrl}
-                alt="Screenshot"
-                onClick={() => {
-                  // Open in new tab
-                  const newTab = window.open();
-                  if (newTab) {
-                    newTab.document.write(`
-                      <html>
-                        <head>
-                          <title>Screenshot</title>
-                          <style>
-                            body { margin: 0; background: #000; display: flex; justify-content: center; align-items: center; min-height: 100vh; }
-                            img { max-width: 100%; max-height: 100vh; object-fit: contain; }
-                          </style>
-                        </head>
-                        <body><img src="${screenshotUrl}" alt="Screenshot" /></body>
-                      </html>
-                    `);
-                  }
-                }}
-                style={{
-                  maxWidth: '100%',
-                  border: '1px solid #444',
-                  borderRadius: '8px',
-                  cursor: 'pointer',
-                  transition: 'border-color 0.2s',
-                  display: 'block'
-                }}
-                onMouseEnter={(e) => {
-                  (e.target as HTMLImageElement).style.borderColor = '#888';
-                }}
-                onMouseLeave={(e) => {
-                  (e.target as HTMLImageElement).style.borderColor = '#444';
-                }}
-              />
-              <div style={{
-                fontSize: '11px',
-                color: '#6b7280',
-                marginTop: '4px',
-                fontStyle: 'italic',
-                textAlign: 'center'
-              }}>
-                🔍 Click to view full size
-              </div>
-            </div>
-          );
-        }
-        
-        // Regular text content - split into sections
-        if (!part.trim()) return null;
-        
-        const sections = part
-          .split(/\n\n+/)
-          .map((section) => section.trim())
-          .filter((section) => section.length > 0);
-
-        // If only one section or very short content, just return as-is
-        if (sections.length <= 1 || part.length < 150) {
-          return (
-            <div key={idx}>
-              <ReactMarkdown remarkPlugins={[remarkGfm]} components={{ a: LinkComponent as any }}>
-                {part}
-              </ReactMarkdown>
-            </div>
-          );
-        }
-
-        // Display each section separately
-        return (
-          <div key={idx} style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
-            {sections.map((section, secIdx) => (
-              <div
-                key={secIdx}
-                style={{
-                  padding: '10px 12px',
-                  backgroundColor: '#2d2d2d',
-                  borderLeft: '3px solid #4d4d4d',
-                  borderRadius: '4px',
-                }}
-              >
-                <ReactMarkdown remarkPlugins={[remarkGfm]} components={{ a: LinkComponent as any }}>
-                  {section}
-                </ReactMarkdown>
-              </div>
-            ))}
-          </div>
-        );
-      })}
-    </div>
-  );
-};
 
 // ============================================================================
 // START OF HARPA-INSPIRED FEATURES
@@ -166,18 +48,38 @@ const MessageParser = ({ content }: { content: string }) => {
 // ============================================================================
 
 function ChatSidebar() {
-  const messagesEndRef = useRef<HTMLDivElement>(null);
-  const messagesContainerRef = useRef<HTMLDivElement>(null);
-  const [settings, setSettings] = useState<Settings | null>(null);
-  const [showSettings, setShowSettings] = useState(false);
-  const [messages, setMessages] = useState<Message[]>([]);
-  const [input, setInput] = useState('');
-  const [isLoading, setIsLoading] = useState(false);
-  const [browserToolsEnabled, setBrowserToolsEnabled] = useState(false);
-  const [currentSessionId, setCurrentSessionId] = useState<string>('');
-  const [sessions, setSessions] = useState<ChatSession[]>([]);
+  // Hooks
+  const { metrics, recordRequest, resetMetrics, checkEndpointHealth } = useLLMMetrics(); // Improvement #7
+
+  const {
+    messages,
+    setMessages,
+    isLoading,
+    setIsLoading,
+    isUserScrolled,
+    setIsUserScrolled,
+    messagesEndRef,
+    messagesContainerRef
+  } = useChatMessages();
+
+  const {
+    input,
+    setInput,
+    attachments,
+    setAttachments,
+    clearInput,
+    enhanceInputWithContext
+  } = useChatInput();
+
+  const {
+    browserToolsEnabled,
+    setBrowserToolsEnabled,
+    toggleBrowserTools,
+    executeTool
+  } = useBrowserTools();
+
+  // State
   const [showBrowserToolsWarning, setShowBrowserToolsWarning] = useState(false);
-  const [isUserScrolled, setIsUserScrolled] = useState(false);
   const [viewportInfo, setViewportInfo] = useState<{
     viewport: { width: number; height: number };
     screenshot: { width: number; height: number };
@@ -205,16 +107,21 @@ function ChatSidebar() {
   const [showCommandPalette, setShowCommandPalette] = useState(false); // Command palette state
   const [showTemplateManager, setShowTemplateManager] = useState(false); // Template manager state
   const [activeTab, setActiveTab] = useState<'chat' | 'automate'>('chat'); // Tab state (chat vs automate)
-  const [attachments, setAttachments] = useState<AttachedFile[]>([]); // File attachments state
-  const { metrics, recordRequest, resetMetrics, checkEndpointHealth} = useLLMMetrics(); // Improvement #7
+  const [lockedTabId, setLockedTabId] = useState<number | undefined>(undefined); // Locked tab ID for automation
+  const [templateManagerMode, setTemplateManagerMode] = useState<'browse' | 'create'>('browse'); // Mode for template manager
+
+  // Slash Command Autocomplete State
+  const [showAutocomplete, setShowAutocomplete] = useState(false);
+  const [autocompleteFilter, setAutocompleteFilter] = useState('');
+  const [autocompleteSelectedIndex, setAutocompleteSelectedIndex] = useState(0);
+  const [availableTemplates, setAvailableTemplates] = useState<CommandTemplate[]>([]);
+
+  // Refs
   const abortControllerRef = useRef<AbortController | null>(null);
   const testAbortControllerRef = useRef<AbortController | null>(null);
   const mcpClientRef = useRef<MCPClient | null>(null);
   const mcpToolsRef = useRef<Record<string, unknown> | null>(null);
-  const listenerAttachedRef = useRef(false);
-  const settingsHashRef = useRef('');
   const mcpInitPromiseRef = useRef<Promise<void> | null>(null);
-  const composioSessionRef = useRef<{ expiresAt: number } | null>(null);
   const confirmationLogRef = useRef<Array<{
     action: string;
     params: any;
@@ -224,332 +131,138 @@ function ChatSidebar() {
     screenshot?: string;
   }>>([]);
 
-  const executeTool = async (toolName: string, parameters: any, retryCount = 0): Promise<any> => {
-    const MAX_RETRIES = 3;
-    const RETRY_DELAY = 1500; // 1.5 seconds to allow page to load
-    
-    return new Promise((resolve, reject) => {
-      const handleResponse = (response: any) => {
-        const errorMsg = response?.error || chrome.runtime.lastError?.message || '';
-        const isConnectionError = errorMsg.includes('Receiving end does not exist') || 
-                                 errorMsg.includes('Could not establish connection');
-        
-        if (isConnectionError && retryCount < MAX_RETRIES) {
-          
-          setTimeout(async () => {
-            try {
-              const result = await executeTool(toolName, parameters, retryCount + 1);
-              resolve(result);
-            } catch (error) {
-              reject(error);
-            }
-          }, RETRY_DELAY);
-        } else {
-          // Return response as-is (could be success or error)
-          resolve(response);
-        }
-      };
-      
-      if (toolName === 'screenshot') {
-        chrome.runtime.sendMessage({ type: 'TAKE_SCREENSHOT' }, handleResponse);
-      } else if (toolName === 'click') {
-        chrome.runtime.sendMessage({ 
-          type: 'EXECUTE_ACTION', 
-          action: 'click',
-          selector: parameters.selector,
-          coordinates: parameters.x !== undefined ? { x: parameters.x, y: parameters.y } : undefined
-        }, handleResponse);
-      } else if (toolName === 'type') {
-        chrome.runtime.sendMessage({ 
-          type: 'EXECUTE_ACTION', 
-          action: 'fill',
-          target: parameters.selector,
-          value: parameters.text
-        }, handleResponse);
-      } else if (toolName === 'scroll') {
-        chrome.runtime.sendMessage({ 
-          type: 'EXECUTE_ACTION', 
-          action: 'scroll',
-          direction: parameters.direction,
-          target: parameters.selector,
-          amount: parameters.amount
-        }, handleResponse);
-      } else if (toolName === 'getPageContext') {
-        chrome.runtime.sendMessage({ type: 'GET_PAGE_CONTEXT' }, handleResponse);
-      } else if (toolName === 'navigate') {
-        chrome.runtime.sendMessage({ type: 'NAVIGATE', url: parameters.url }, handleResponse);
-      } else if (toolName === 'getBrowserHistory') {
-        chrome.runtime.sendMessage({ 
-          type: 'GET_HISTORY',
-          query: parameters.query,
-          maxResults: parameters.maxResults
-        }, handleResponse);
-      } else if (toolName === 'pressKey') {
-        chrome.runtime.sendMessage({ 
-          type: 'EXECUTE_ACTION', 
-          action: 'press_key',
-          key: parameters.key
-        }, handleResponse);
-      } else if (toolName === 'clearInput') {
-        chrome.runtime.sendMessage({ 
-          type: 'EXECUTE_ACTION', 
-          action: 'clear_input'
-        }, handleResponse);
-      } else if (toolName === 'keyCombo') {
-        chrome.runtime.sendMessage({ 
-          type: 'EXECUTE_ACTION', 
-          action: 'key_combination',
-          keys: parameters.keys
-        }, handleResponse);
-      } else if (toolName === 'hover') {
-        chrome.runtime.sendMessage({ 
-          type: 'EXECUTE_ACTION', 
-          action: 'hover',
-          coordinates: { x: parameters.x, y: parameters.y }
-        }, handleResponse);
-      } else if (toolName === 'dragDrop') {
-        chrome.runtime.sendMessage({ 
-          type: 'EXECUTE_ACTION', 
-          action: 'drag_drop',
-          coordinates: { x: parameters.x, y: parameters.y },
-          destination: { x: parameters.destination_x, y: parameters.destination_y }
-        }, handleResponse);
-      } else {
-        reject(new Error(`Unknown tool: ${toolName}`));
-      }
-    });
-  };
+  // Hooks
 
-  const loadSettings = async (forceRefresh = false) => {
-    console.log('⚙️ [Settings] Loading settings...', { forceRefresh });
-    chrome.storage.local.get(['atlasSettings'], async (result) => {
-      console.log('⚙️ [Settings] Retrieved from storage:', result);
-      if (result.atlasSettings) {
-        console.log('⚙️ [Settings] Settings found:', {
-          provider: result.atlasSettings.provider,
-          localLLMEndpoint: result.atlasSettings.localLLMEndpoint,
-          model: result.atlasSettings.model,
-          hasApiKey: !!result.atlasSettings.apiKey,
-        });
-        setSettings(result.atlasSettings);
 
-        const settingsHash = JSON.stringify(result.atlasSettings);
-        const hasSettingsChanged = forceRefresh || settingsHash !== settingsHashRef.current;
+  const {
+    settings,
+    showSettings,
+    loadSettings,
+    openSettings,
+    isComposioSessionExpired,
+    ensureApiKey,
+    ensureLocalEndpoint,
+    ensureModel,
+    setSettings
+  } = useSettings();
 
-        if (hasSettingsChanged && result.atlasSettings.composioApiKey) {
-          settingsHashRef.current = settingsHash;
+  const {
+    sessions,
+    setSessions,
+    currentSessionId,
+    createNewSession,
+    switchSession,
+    deleteSession
+  } = useChatSession({
+    settings,
+    messages,
+    browserToolsEnabled,
+    setMessages,
+    setBrowserToolsEnabled,
+    setInput,
+    setShowBrowserToolsWarning,
+    setActualTokenUsage,
+    mcpClientRef,
+    mcpToolsRef
+  });
 
-          try {
-            const { initializeComposioToolRouter } = await import('./tools');
-            const toolRouterSession = await initializeComposioToolRouter(
-              result.atlasSettings.composioApiKey
-            );
-
-            composioSessionRef.current = { expiresAt: toolRouterSession.expiresAt };
-
-            chrome.storage.local.set({
-              composioSessionId: toolRouterSession.sessionId,
-              composioChatMcpUrl: toolRouterSession.chatSessionMcpUrl,
-              composioToolRouterMcpUrl: toolRouterSession.toolRouterMcpUrl,
-            });
-          } catch (error) {
-            console.error('Failed to initialize Composio:', error);
-          }
-        }
-      } else {
-        setShowSettings(true);
-      }
-    });
-  };
-
+  // Slash command detection and filtering
   useEffect(() => {
-    // Load settings on mount
-    loadSettings();
+    if (input.startsWith('\\')) {
+      const filterText = input.substring(1);
+      setAutocompleteFilter(filterText);
+      setShowAutocomplete(true);
+      setAutocompleteSelectedIndex(0);
 
-    // Attach settings update listener only once to prevent duplicates
-    if (!listenerAttachedRef.current) {
-      const handleMessage = (request: any) => {
-        if (request.type === 'SETTINGS_UPDATED') {
-          console.log('Settings updated, refreshing...');
-          loadSettings();
-        }
-      };
-
-      chrome.runtime.onMessage.addListener(handleMessage);
-      listenerAttachedRef.current = true;
-
-      // Cleanup listener on unmount
-      return () => {
-        chrome.runtime.onMessage.removeListener(handleMessage);
-        listenerAttachedRef.current = false;
-      };
+      // Load templates if not loaded
+      if (availableTemplates.length === 0) {
+        getAllTemplates().then(setAvailableTemplates);
+      }
+    } else {
+      setShowAutocomplete(false);
     }
+  }, [input]);
+
+  // Handle keyboard navigation for autocomplete
+  const handleInputKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
+    if (!showAutocomplete) return;
+
+    if (e.key === 'ArrowDown') {
+      e.preventDefault();
+      setAutocompleteSelectedIndex(prev => prev + 1);
+    } else if (e.key === 'ArrowUp') {
+      e.preventDefault();
+      setAutocompleteSelectedIndex(prev => Math.max(0, prev - 1));
+    } else if (e.key === 'Enter') {
+      e.preventDefault();
+      // Logic handled in TemplateAutocomplete onSelect, but we need to trigger it here essentially
+      // Actually giving focus to the autocomplete is hard, so we rely on filtered list matching index
+      // But we don't have the filtered list here easily without duplicating logic.
+      // Better approach: Re-calculate filtered list here or move logic up.
+      // Let's re-calculate for selection logic simplicity
+      const lowerFilter = autocompleteFilter.toLowerCase();
+      const filtered = availableTemplates.filter(t =>
+        t.name.toLowerCase().includes(lowerFilter) ||
+        t.description.toLowerCase().includes(lowerFilter) ||
+        t.id.toLowerCase().includes(lowerFilter)
+      ).slice(0, 10);
+
+      // Check if "Create New Template" option is selected (last item)
+      if (autocompleteSelectedIndex === filtered.length) {
+        handleAutocompleteSelect({
+          id: 'CREATE_NEW',
+          name: 'Create New Template',
+          description: 'Draft a new custom prompt',
+          icon: '➕',
+          template: '',
+          category: 'custom',
+          createdAt: 0,
+          updatedAt: 0
+        });
+      } else {
+        const selected = filtered[autocompleteSelectedIndex] || filtered[0];
+        if (selected) {
+          handleAutocompleteSelect(selected);
+        }
+      }
+    } else if (e.key === 'Escape') {
+      setShowAutocomplete(false);
+    }
+  };
+
+  const handleAutocompleteSelect = (template: CommandTemplate) => {
+    // Check if user wants to create a new template
+    if (template.id === 'CREATE_NEW') {
+      setShowTemplateManager(true);
+      setTemplateManagerMode('create');
+      setShowAutocomplete(false);
+      return;
+    }
+
+    // Replace the slash command with the template content
+    setInput(template.template);
+    setShowAutocomplete(false);
+  };
+
+  // Capture initial tab ID for locking
+  useEffect(() => {
+    chrome.tabs.query({ active: true, currentWindow: true }, (tabs) => {
+      if (tabs[0]?.id) {
+        setLockedTabId(tabs[0].id);
+        console.log('[Sidepanel] Locked to tab:', tabs[0].id);
+      }
+    });
   }, []);
 
-  // Load sessions on mount (after settings are loaded)
-  useEffect(() => {
-    if (settings) {
-      loadSessions();
-    }
-  }, [settings]);
+  // Wrapper for toggleBrowserTools that includes MCP cleanup
+  const handleToggleBrowserTools = async () => {
+    const wasEnabled = browserToolsEnabled;
 
-  // Auto-save current session whenever messages or browserToolsEnabled changes
-  useEffect(() => {
-    if (currentSessionId && messages.length > 0) {
-      saveCurrentSession();
-    }
-  }, [messages, browserToolsEnabled]);
+    // Call hook's toggleBrowserTools with settings and openSettings
+    await toggleBrowserTools(settings, openSettings);
 
-  // Listen for keyboard commands from background
-  useEffect(() => {
-    const handleKeyboardCommand = (message: any) => {
-      if (message.type === 'KEYBOARD_COMMAND') {
-        console.log('[Sidepanel] Keyboard command received:', message.command);
-
-        switch (message.command) {
-          case 'command-palette':
-            setShowCommandPalette(true);
-            break;
-          case 'quick-screenshot':
-            handleQuickAction({
-              id: 'screenshot',
-              title: 'Capture View',
-              description: 'Take a screenshot',
-              icon: '📸',
-              prompt: 'Take a screenshot of the current page',
-              requiresBrowserTools: true
-            });
-            break;
-          case 'toggle-browser-tools':
-            setBrowserToolsEnabled(prev => !prev);
-            break;
-        }
-      }
-    };
-
-    chrome.runtime.onMessage.addListener(handleKeyboardCommand);
-
-    // Also listen for Alt+K directly in the sidepanel
-    const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.altKey && e.key === 'k') {
-        e.preventDefault();
-        setShowCommandPalette(true);
-      }
-    };
-
-    window.addEventListener('keydown', handleKeyDown);
-
-    return () => {
-      chrome.runtime.onMessage.removeListener(handleKeyboardCommand);
-      window.removeEventListener('keydown', handleKeyDown);
-    };
-  }, [browserToolsEnabled]);
-
-  const openSettings = () => {
-    chrome.runtime.openOptionsPage();
-  };
-
-  const isComposioSessionExpired = (): boolean => {
-    if (!composioSessionRef.current) return true;
-    return Date.now() > composioSessionRef.current.expiresAt;
-  };
-
-  const ensureApiKey = (): string => {
-    if (!settings?.apiKey && settings?.provider === 'google') {
-      throw new Error('Google API key not configured. Please add it in Settings.');
-    }
-    // For local LLM, API key is optional
-    return settings?.apiKey || '';
-  };
-
-  const ensureLocalEndpoint = (): string => {
-    console.log('🔍 [Local LLM] Checking endpoint configuration...');
-    console.log('🔍 [Local LLM] Settings object:', settings);
-    console.log('🔍 [Local LLM] localLLMEndpoint value:', settings?.localLLMEndpoint);
-    
-    if (!settings?.localLLMEndpoint) {
-      console.error('❌ [Local LLM] Endpoint not configured!');
-      throw new Error('Local LLM endpoint not configured. Please add it in Settings.');
-    }
-    
-    let endpoint = settings.localLLMEndpoint.trim();
-    
-    // Auto-append /v1/chat/completions if the endpoint doesn't include it
-    // This helps users who just enter the base URL (e.g., http://localhost:1234)
-    if (!endpoint.includes('/v1/chat/completions') && !endpoint.includes('/chat/completions')) {
-      console.log('🔧 [Local LLM] Endpoint missing /v1/chat/completions, appending automatically');
-      // Remove trailing slash if present, then append the path
-      endpoint = endpoint.replace(/\/$/, '') + '/v1/chat/completions';
-      console.log('🔧 [Local LLM] Updated endpoint:', endpoint);
-    }
-    
-    console.log('✅ [Local LLM] Final endpoint:', endpoint);
-    return endpoint;
-  };
-
-  const ensureModel = (): string => {
-    if (!settings?.model && settings?.provider !== 'local') {
-      throw new Error('AI model not configured. Please select a model in Settings.');
-    }
-    // For local LLM, model is optional (can be auto-detected)
-    return settings?.model || 'auto';
-  };
-
-  const toggleBrowserTools = async () => {
-    const newValue = !browserToolsEnabled;
-
-    // Check if user has proper configuration before enabling Browser Tools
-    if (newValue) {
-      if (!settings) {
-        alert('⚠️ Please configure your settings first.');
-        openSettings();
-        return;
-      }
-
-      // Check provider-specific requirements
-      if (settings.provider === 'local') {
-        // Local LLM needs endpoint configured
-        if (!settings.localLLMEndpoint) {
-          const confirmed = window.confirm(
-            '🤖 Browser Tools with Local LLM\n\n' +
-            'Browser Tools with local LLM requires:\n' +
-            '- A local LLM endpoint (LM Studio, Ollama, etc.)\n' +
-            '- Model with vision + function calling support\n\n' +
-            'Would you like to open Settings to configure your local LLM?'
-          );
-          if (confirmed) {
-            openSettings();
-          }
-          return;
-        }
-        // Local LLM is configured, enable Browser Tools
-        setBrowserToolsEnabled(true);
-        return;
-      }
-
-      if (settings.provider === 'google') {
-        // Google needs API key
-        if (!settings.apiKey) {
-          const confirmed = window.confirm(
-            '🌐 Browser Tools requires a Google API key\n\n' +
-            'Browser Tools uses Gemini 2.5 Computer Use for browser automation.\n\n' +
-            'Would you like to open Settings to add your Google API key?'
-          );
-          if (confirmed) {
-            openSettings();
-          }
-          return;
-        }
-        // Google is configured, enable Browser Tools
-        setBrowserToolsEnabled(true);
-        return;
-      }
-    }
-
-    // Disable Browser Tools (newValue is false)
-    setBrowserToolsEnabled(newValue);
-
-    if (newValue) {
+    // If browser tools was just enabled (wasn't enabled before, is enabled now)
+    if (!wasEnabled && browserToolsEnabled) {
       // Clear MCP cache when enabling browser tools
       if (mcpClientRef.current) {
         try {
@@ -601,7 +314,7 @@ function ChatSidebar() {
 
           // Show detailed popup
           const match = Math.abs(screenshotDims.width - viewport.width) <= 1 &&
-                       Math.abs(screenshotDims.height - viewport.height) <= 1;
+            Math.abs(screenshotDims.height - viewport.height) <= 1;
 
           alert(
             `📐 Viewport Information\n\n` +
@@ -622,202 +335,13 @@ function ChatSidebar() {
     }
   };
 
-  const stop = () => {
-    if (abortControllerRef.current) {
-      abortControllerRef.current.abort();
-      setIsLoading(false);
-    }
-  };
-
-  // ===== SESSION MANAGEMENT =====
-  
-  // Load all sessions from storage
-  const loadSessions = async () => {
-    try {
-      const result = await chrome.storage.local.get(['chatSessions', 'currentSessionId']);
-      const loadedSessions = result.chatSessions || [];
-      let sessionId = result.currentSessionId;
-
-      // If no sessions exist, create a new one
-      if (loadedSessions.length === 0) {
-        const newSession: ChatSession = {
-          id: Date.now().toString(),
-          title: 'New Chat',
-          messages: [],
-          createdAt: Date.now(),
-          updatedAt: Date.now(),
-          browserToolsEnabled: false,
-          settings: settings ? {
-            provider: settings.provider,
-            model: settings.model
-          } : undefined
-        };
-        sessionId = newSession.id;
-        loadedSessions.push(newSession);
-        await chrome.storage.local.set({ 
-          chatSessions: loadedSessions,
-          currentSessionId: sessionId
-        });
-      }
-
-      setSessions(loadedSessions);
-      
-      // Load current session
-      if (sessionId) {
-        const currentSession = loadedSessions.find((s: ChatSession) => s.id === sessionId);
-        if (currentSession) {
-          setCurrentSessionId(sessionId);
-          setMessages(currentSession.messages);
-          setBrowserToolsEnabled(currentSession.browserToolsEnabled);
-        }
-      }
-    } catch (error) {
-      console.error('Failed to load sessions:', error);
-    }
-  };
-
-  // Save current session
-  const saveCurrentSession = async () => {
-    if (!currentSessionId) return;
-
-    try {
-      const updatedSessions = sessions.map(s => {
-        if (s.id === currentSessionId) {
-          // Generate title from first user message if still "New Chat"
-          let title = s.title;
-          if (title === 'New Chat' && messages.length > 0) {
-            const firstUserMsg = messages.find(m => m.role === 'user');
-            if (firstUserMsg) {
-              title = firstUserMsg.content.slice(0, 50) + (firstUserMsg.content.length > 50 ? '...' : '');
-            }
-          }
-
-          return {
-            ...s,
-            title,
-            messages,
-            updatedAt: Date.now(),
-            browserToolsEnabled,
-            settings: settings ? {
-              provider: settings.provider,
-              model: settings.model
-            } : undefined
-          };
-        }
-        return s;
-      });
-
-      setSessions(updatedSessions);
-      await chrome.storage.local.set({ chatSessions: updatedSessions });
-    } catch (error) {
-      console.error('Failed to save session:', error);
-    }
-  };
-
-  // Create new session
-  const createNewSession = async () => {
-    const newSession: ChatSession = {
-      id: Date.now().toString(),
-      title: 'New Chat',
-      messages: [],
-      createdAt: Date.now(),
-      updatedAt: Date.now(),
-      browserToolsEnabled: false,
-      settings: settings ? {
-        provider: settings.provider,
-        model: settings.model
-      } : undefined
-    };
-
-    const updatedSessions = [...sessions, newSession];
-    setSessions(updatedSessions);
-    setCurrentSessionId(newSession.id);
-    setMessages([]);
-    setBrowserToolsEnabled(false);
-    setInput('');
-    setShowBrowserToolsWarning(false);
-    setActualTokenUsage(null); // Reset token usage for new session
-
-    await chrome.storage.local.set({
-      chatSessions: updatedSessions,
-      currentSessionId: newSession.id
-    });
-
-    // Close MCP client if open
-    if (mcpClientRef.current) {
-      try {
-        await mcpClientRef.current.close();
-      } catch (e) {
-        // Silent fail
-      }
-      mcpClientRef.current = null;
-      mcpToolsRef.current = null;
-    }
-  };
-
-  // Switch to a different session
-  const switchSession = async (sessionId: string) => {
-    const session = sessions.find(s => s.id === sessionId);
-    if (!session) return;
-
-    setCurrentSessionId(sessionId);
-    setMessages(session.messages);
-    setBrowserToolsEnabled(session.browserToolsEnabled);
-    setInput('');
-    setShowBrowserToolsWarning(false);
-    setActualTokenUsage(null); // Reset token usage when switching sessions
-
-    await chrome.storage.local.set({ currentSessionId: sessionId });
-
-    // Close MCP client when switching
-    if (mcpClientRef.current) {
-      try {
-        await mcpClientRef.current.close();
-      } catch (e) {
-        // Silent fail
-      }
-      mcpClientRef.current = null;
-      mcpToolsRef.current = null;
-    }
-  };
-
-  // Delete a session
-  const deleteSession = async (sessionId: string) => {
-    // Don't allow deleting the last session
-    if (sessions.length <= 1) {
-      return;
-    }
-
-    const session = sessions.find(s => s.id === sessionId);
-    if (!session) return;
-
-    // Confirm deletion
-    const confirmed = confirm(`Delete chat "${session.title}"?\n\nThis action cannot be undone.`);
-    if (!confirmed) return;
-
-    const updatedSessions = sessions.filter(s => s.id !== sessionId);
-
-    // If deleting current session, switch to another or create new
-    if (sessionId === currentSessionId) {
-      if (updatedSessions.length > 0) {
-        await switchSession(updatedSessions[0].id);
-      } else {
-        await createNewSession();
-        return;
-      }
-    }
-
-    setSessions(updatedSessions);
-    await chrome.storage.local.set({ chatSessions: updatedSessions });
-  };
-
   const newChat = async () => {
     // Use session management to create new chat
     await createNewSession();
-    
+
     // Reset actual token usage for new chat
     setActualTokenUsage(null);
-    
+
     // Reinitialize Composio session if API key present
     if (settings?.composioApiKey) {
       try {
@@ -825,19 +349,75 @@ function ChatSidebar() {
         const toolRouterSession = await initializeComposioToolRouter(
           settings.composioApiKey
         );
-        
-        chrome.storage.local.set({ 
+
+        chrome.storage.local.set({
           composioSessionId: toolRouterSession.sessionId,
           composioChatMcpUrl: toolRouterSession.chatSessionMcpUrl,
           composioToolRouterMcpUrl: toolRouterSession.toolRouterMcpUrl,
         });
-        
+
         console.log('New Composio session created:', toolRouterSession.sessionId);
       } catch (error) {
         console.error('Failed to create new Composio session:', error);
       }
     }
   };
+
+
+
+
+  // Listen for keyboard commands from background
+  useEffect(() => {
+    const handleKeyboardCommand = (message: any) => {
+      if (message.type === 'KEYBOARD_COMMAND') {
+        console.log('[Sidepanel] Keyboard command received:', message.command);
+
+        switch (message.command) {
+          case 'command-palette':
+            setShowCommandPalette(true);
+            break;
+          case 'quick-screenshot':
+            handleQuickAction({
+              id: 'screenshot',
+              title: 'Capture View',
+              description: 'Take a screenshot',
+              icon: '📸',
+              prompt: 'Take a screenshot of the current page',
+              requiresBrowserTools: true
+            });
+            break;
+          case 'toggle-browser-tools':
+            setBrowserToolsEnabled(prev => !prev);
+            break;
+        }
+      }
+
+      // Handle emergency STOP from webpage button
+      if (message.type === 'STOP_AUTOMATION') {
+        console.log('[Sidepanel] Emergency STOP received from page button');
+        if (abortControllerRef.current) {
+          abortControllerRef.current.abort();
+        }
+      }
+    };
+
+    chrome.runtime.onMessage.addListener(handleKeyboardCommand);
+
+    // Also listen for Alt+K directly in the sidepanel
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.altKey && e.key === 'k') {
+        e.preventDefault();
+        setShowCommandPalette(true);
+      }
+    };
+
+    window.addEventListener('keydown', handleKeyDown);
+
+    return () => {
+      chrome.runtime.onMessage.removeListener(handleKeyboardCommand);
+      window.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [browserToolsEnabled]);
 
   const streamWithGeminiComputerUse = async (messages: Message[]) => {
     try {
@@ -859,10 +439,10 @@ function ChatSidebar() {
         console.error('❌ Screenshot failed. Full response:', JSON.stringify(screenshot, null, 2));
         throw new Error(`Failed to capture screenshot: ${errorMsg}`);
       }
-      
+
       // Prepare conversation history
       const contents: any[] = [];
-      
+
       // Add message history
       for (const msg of messages) {
         if (msg.role === 'user') {
@@ -877,7 +457,7 @@ function ChatSidebar() {
           });
         }
       }
-      
+
       if (screenshot && screenshot.screenshot) {
         const lastUserContent = contents[contents.length - 1];
         if (lastUserContent && lastUserContent.role === 'user') {
@@ -963,11 +543,11 @@ GUIDELINES:
             }
           ]
         };
-        
+
         // Create abort controller with timeout
         const abortController = new AbortController();
         const timeoutId = setTimeout(() => abortController.abort(), 60000); // 60 second timeout
-        
+
         // Always use computer-use model for browser tools
         const computerUseModel = 'gemini-2.5-computer-use-preview-10-2025';
 
@@ -987,7 +567,7 @@ GUIDELINES:
         } finally {
           clearTimeout(timeoutId);
         }
-        
+
         if (!response.ok) {
           let errorDetails;
           try {
@@ -1003,7 +583,7 @@ GUIDELINES:
 
           throw new Error(errorMessage);
         }
-        
+
         const data = await response.json();
 
         // Validate response structure with Zod
@@ -1112,7 +692,7 @@ GUIDELINES:
 
             // Execute the browser action
             const result = await executeBrowserAction(funcName, funcArgs);
-            
+
             // Wait longer after navigation actions for page to load
             const isNavigationAction = ['navigate', 'open_web_browser', 'navigate_to', 'go_to', 'click', 'click_at', 'mouse_click', 'go_back', 'back', 'go_forward', 'forward'].includes(funcName);
             if (isNavigationAction) {
@@ -1120,14 +700,14 @@ GUIDELINES:
             } else {
               await new Promise(resolve => setTimeout(resolve, 500)); // Normal wait
             }
-            
+
             screenshot = await executeTool('screenshot', {});
-            
+
             if (!screenshot || !screenshot.screenshot) {
               console.warn('Failed to capture screenshot after action');
               screenshot = { screenshot: '' }; // Continue without screenshot
             }
-            
+
             // Get current page URL and viewport dimensions (required by Gemini)
             let currentUrl = '';
             let viewportInfo = '';
@@ -1153,9 +733,9 @@ GUIDELINES:
                 success: result.success !== false
               }
             };
-            
+
             functionResponses.push(functionResponse);
-            
+
             // Update UI
             setMessages(prev => {
               const updated = [...prev];
@@ -1167,13 +747,13 @@ GUIDELINES:
             });
           }
         }
-        
+
         // Add function responses back to conversation with new screenshot
         if (functionResponses.length > 0) {
           const userParts: any[] = functionResponses.map(fr => ({
             function_response: fr
           }));
-          
+
           // Add new screenshot
           if (screenshot && screenshot.screenshot) {
             userParts.push({
@@ -1183,14 +763,14 @@ GUIDELINES:
               }
             });
           }
-          
+
           contents.push({
             role: 'user',
             parts: userParts
           });
         }
       }
-      
+
       // Final update
       setMessages(prev => {
         const updated = [...prev];
@@ -1200,7 +780,7 @@ GUIDELINES:
         }
         return updated;
       });
-      
+
     } catch (error: any) {
       console.error('❌ Error with Gemini Computer Use:');
       console.error('Error name:', error?.name);
@@ -1300,61 +880,61 @@ GUIDELINES:
           args.y || args.coordinate?.y || 0
         );
         return await executeTool('click', clickCoords);
-      
+
       case 'type':
       case 'type_text':
       case 'keyboard_input':
       case 'input_text':
-        return await executeTool('type', { 
-          selector: 'input:focus, textarea:focus, [contenteditable="true"]:focus', 
+        return await executeTool('type', {
+          selector: 'input:focus, textarea:focus, [contenteditable="true"]:focus',
           text: args.text || args.input || args.content
         });
-      
+
       case 'scroll':
       case 'scroll_down':
       case 'scroll_up':
       case 'mouse_scroll':
-        const direction = functionName === 'scroll_up' ? 'up' : 
-                         functionName === 'scroll_down' ? 'down' : 
-                         args.direction || 'down';
-        return await executeTool('scroll', { 
+        const direction = functionName === 'scroll_up' ? 'up' :
+          functionName === 'scroll_down' ? 'down' :
+            args.direction || 'down';
+        return await executeTool('scroll', {
           direction,
           amount: args.amount || args.pixels || args.delta || 500
         });
-      
+
       case 'navigate':
       case 'open_web_browser':
       case 'navigate_to':
       case 'go_to':
-        return await executeTool('navigate', { 
+        return await executeTool('navigate', {
           url: args.url || args.address || args.uri
         });
-      
+
       case 'get_screenshot':
       case 'take_screenshot':
       case 'screenshot':
         return await executeTool('screenshot', {});
-      
+
       case 'get_page_info':
       case 'get_url':
       case 'get_page_content':
         return await executeTool('getPageContext', {});
-      
+
       case 'wait':
       case 'sleep':
       case 'delay':
         const waitTime = (args.seconds || args.milliseconds / 1000 || 1) * 1000;
         await new Promise(resolve => setTimeout(resolve, waitTime));
         return { success: true, message: `Waited ${waitTime}ms` };
-      
+
       case 'press_key':
       case 'key_press':
         // Handle special keys like Enter, Tab, etc.
-        return await executeTool('type', { 
-          selector: 'input:focus, textarea:focus, [contenteditable="true"]:focus', 
+        return await executeTool('type', {
+          selector: 'input:focus, textarea:focus, [contenteditable="true"]:focus',
           text: args.key || args.keyCode
         });
-      
+
       case 'type_text_at':
         // Type text at coordinates (click first, then type)
         // This mimics Python's playwright keyboard.type() behavior
@@ -1401,33 +981,33 @@ GUIDELINES:
         }
 
         return typeResult;
-      
+
       case 'key_combination':
         // Press keyboard key combinations like ["Control", "A"] or ["Enter"]
         const keys = args.keys || [args.key] || ['Enter'];
         return await executeTool('keyCombo', { keys });
-      
+
       case 'hover_at':
         // Hover mouse at coordinates
         const hoverCoords = await scaleCoordinates(args.x || 0, args.y || 0);
         return await executeTool('hover', hoverCoords);
-      
+
       case 'scroll_document':
         // Scroll the entire page
         const scrollDir = args.direction || 'down';
         return await executeTool('scroll', { direction: scrollDir, amount: 800 });
-      
+
       case 'scroll_at':
         // Scroll at specific coordinates
-        return await executeTool('scroll', { 
-          direction: args.direction || 'down', 
-          amount: args.magnitude || 800 
+        return await executeTool('scroll', {
+          direction: args.direction || 'down',
+          amount: args.magnitude || 800
         });
-      
+
       case 'wait_5_seconds':
         await new Promise(resolve => setTimeout(resolve, 5000));
         return { success: true, message: 'Waited 5 seconds' };
-      
+
       case 'go_back':
       case 'back':
         // Go back in browser history - properly async
@@ -1461,19 +1041,19 @@ GUIDELINES:
             }
           });
         });
-      
+
       case 'search':
         // Navigate to Google search
         return await executeTool('navigate', { url: 'https://www.google.com' });
-      
+
       case 'drag_and_drop':
-        return await executeTool('dragDrop', { 
-          x: args.x, 
-          y: args.y, 
-          destination_x: args.destination_x, 
-          destination_y: args.destination_y 
+        return await executeTool('dragDrop', {
+          x: args.x,
+          y: args.y,
+          destination_x: args.destination_x,
+          destination_y: args.destination_y
         });
-      
+
       default:
         console.warn('⚠️ Unknown Gemini function:', functionName, args);
         return { success: false, error: `Unknown function: ${functionName}`, args };
@@ -1510,17 +1090,17 @@ GUIDELINES:
           execute: async ({ query = '', maxResults = 20, daysBack = 7 }: { query?: string; maxResults?: number; daysBack?: number }) => {
             const startTime = Date.now() - (daysBack * 24 * 60 * 60 * 1000);
             const result = await executeTool('getBrowserHistory', { query, maxResults, startTime });
-            
+
             // Format the history results for better readability
             if (result && result.history && Array.isArray(result.history)) {
               const formatted = result.history.map((item: any) => {
                 const lastVisit = item.lastVisitTime ? new Date(item.lastVisitTime).toLocaleString() : 'Unknown';
                 return `• **${item.title || 'Untitled'}**\n  ${item.url}\n  Last visited: ${lastVisit}`;
               }).join('\n\n');
-              
+
               return `Found ${result.history.length} recent pages:\n\n${formatted}`;
             }
-            
+
             return result;
           },
         },
@@ -1532,13 +1112,13 @@ GUIDELINES:
         ...browserHistoryTool,
       };
 
-        const result = streamText({
-          model,
-          tools: allTools,
-          messages: aiMessages,
-          stopWhen: stepCountIs(20),
-          abortSignal: abortControllerRef.current?.signal,
-        });
+      const result = streamText({
+        model,
+        tools: allTools,
+        messages: aiMessages,
+        stopWhen: stepCountIs(20),
+        abortSignal: abortControllerRef.current?.signal,
+      });
 
       // Add initial assistant message
       const assistantMessage: Message = {
@@ -1570,18 +1150,14 @@ GUIDELINES:
   };
 
   const streamLocalLLM = async (messages: Message[], signal: AbortSignal) => {
-    console.log('🚀 [Local LLM] streamLocalLLM called');
-    console.log('🚀 [Local LLM] Messages count:', messages.length);
-    
     // Ensure endpoint is configured
     const endpoint = ensureLocalEndpoint();
-    console.log('📡 [Local LLM] Using endpoint:', endpoint);
-    
-    const model = settings?.model && settings.model !== 'auto' && settings.model !== 'custom' 
-      ? settings.model 
-      : undefined; // Let endpoint auto-detect if model not specified
-    
-    console.log('🤖 [Local LLM] Model:', model || 'auto-detect (gpt-3.5-turbo fallback)');
+
+    const model = sessionModel && sessionModel !== 'auto'
+      ? sessionModel
+      : (settings?.model && settings.model !== 'auto' && settings.model !== 'custom'
+        ? settings.model
+        : undefined); // Let endpoint auto-detect if model not specified
 
     // Add initial assistant message
     const assistantMessage: Message = {
@@ -1591,128 +1167,34 @@ GUIDELINES:
     };
     setMessages(prev => [...prev, assistantMessage]);
 
-    if (!messages || messages.length === 0) {
-      throw new Error('No messages provided to stream');
-    }
-
-    // Convert messages to OpenAI format
-    const openAIMessages = messages.map(m => ({
-      role: m.role === 'assistant' ? 'assistant' : 'user',
-      content: m.content || '',
-    }));
-
-    const requestBody: any = {
-      model: model || 'gpt-3.5-turbo', // Fallback model name if not specified
-      messages: openAIMessages,
-      stream: true,
-    };
-
-    console.log('📦 [Local LLM] Request body:', JSON.stringify(requestBody, null, 2));
-
-    // Add API key if provided (some local endpoints require it)
-    const headers: Record<string, string> = {
-      'Content-Type': 'application/json',
-    };
-    if (settings?.apiKey) {
-      headers['Authorization'] = `Bearer ${settings.apiKey}`;
-      console.log('🔑 [Local LLM] API key provided (hidden in headers)');
-    } else {
-      console.log('🔓 [Local LLM] No API key provided');
-    }
-
-    console.log('🌐 [Local LLM] Making fetch request to:', endpoint);
-    console.log('🌐 [Local LLM] Request method: POST');
-    console.log('🌐 [Local LLM] Request headers:', headers);
-
-    const response = await fetch(endpoint, {
-      method: 'POST',
-      headers,
-      body: JSON.stringify(requestBody),
-      signal,
-    });
-    
-    console.log('📥 [Local LLM] Response received');
-    console.log('📥 [Local LLM] Response status:', response.status);
-    console.log('📥 [Local LLM] Response ok:', response.ok);
-
-    if (!response.ok) {
-      console.error('❌ [Local LLM] Request failed with status:', response.status);
-      let errorMessage = `Local LLM request failed with status ${response.status}`;
-      try {
-        const error = await response.json();
-        console.error('❌ [Local LLM] Error response:', error);
-        errorMessage = error.error?.message || error.message || errorMessage;
-      } catch (e) {
-        // If response isn't JSON, try to get text
-        console.error('❌ [Local LLM] Failed to parse error as JSON, trying text:', e);
-        const text = await response.text();
-        console.error('❌ [Local LLM] Error text:', text);
-        if (text) errorMessage = text;
-      }
-      throw new Error(errorMessage);
-    }
-    
-    console.log('✅ [Local LLM] Request successful, starting to stream...');
-
-    // Parse Server-Sent Events (SSE) stream
-    const reader = response.body!.getReader();
-    const decoder = new TextDecoder();
-    let buffer = '';
-
-    while (true) {
-      const { done, value } = await reader.read();
-      if (done) break;
-
-      const chunk = decoder.decode(value, { stream: true });
-      buffer += chunk;
-
-      // Process complete lines
-      const lines = buffer.split('\n');
-      buffer = lines.pop() || '';
-
-      for (const line of lines) {
-        if (!line.trim()) continue;
-
-        // SSE format: "data: {...json...}"
-        if (line.startsWith('data: ')) {
-          const jsonStr = line.slice(6); // Remove "data: " prefix
-          
-          // Skip "[DONE]" marker
-          if (jsonStr.trim() === '[DONE]') continue;
-
-          try {
-            const data = JSON.parse(jsonStr);
-            const delta = data.choices?.[0]?.delta;
-            const content = delta?.content;
-
-            if (content) {
-              setMessages(prev => {
-                const updated = [...prev];
-                const lastMsg = updated[updated.length - 1];
-                if (lastMsg && lastMsg.role === 'assistant') {
-                  lastMsg.content += content;
-                }
-                return updated;
-              });
+    // Call the service with callbacks
+    await streamLocalLLMService(
+      {
+        endpoint,
+        model,
+        apiKey: settings?.apiKey,
+        messages,
+        signal
+      },
+      {
+        onChunk: (text) => {
+          setMessages(prev => {
+            const updated = [...prev];
+            const lastMsg = updated[updated.length - 1];
+            if (lastMsg && lastMsg.role === 'assistant') {
+              lastMsg.content += text;
             }
-
-            // Extract token usage if available (usually in final chunk)
-            if (data.usage) {
-              const usage = {
-                promptTokens: data.usage.prompt_tokens || 0,
-                completionTokens: data.usage.completion_tokens || 0,
-                totalTokens: data.usage.total_tokens || (data.usage.prompt_tokens + data.usage.completion_tokens) || 0
-              };
-              setActualTokenUsage(usage);
-              console.log('[Local LLM] Token usage:', usage);
-            }
-          } catch (e) {
-            // Skip invalid JSON
-            console.warn('⚠️ [Local LLM] Failed to parse SSE data:', jsonStr, e);
-          }
+            return updated;
+          });
+        },
+        onTokenUsage: (usage) => {
+          setActualTokenUsage(usage);
+        },
+        onError: (error) => {
+          throw new Error(error);
         }
       }
-    }
+    );
   };
 
   const streamGoogle = async (messages: Message[], signal: AbortSignal) => {
@@ -1728,143 +1210,33 @@ GUIDELINES:
     };
     setMessages(prev => [...prev, assistantMessage]);
 
-    if (!messages || messages.length === 0) {
-      throw new Error('No messages provided to stream');
-    }
-
-    const response = await fetch(
-      `https://generativelanguage.googleapis.com/v1beta/models/${model}:streamGenerateContent?key=${apiKey}`,
+    // Call the service with callbacks
+    await streamGoogleService(
       {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
+        apiKey,
+        model,
+        messages,
+        signal
+      },
+      {
+        onChunk: (text) => {
+          setMessages(prev => {
+            const updated = [...prev];
+            const lastMsg = updated[updated.length - 1];
+            if (lastMsg && lastMsg.role === 'assistant') {
+              lastMsg.content += text;
+            }
+            return updated;
+          });
         },
-        body: JSON.stringify({
-          contents: messages.map(m => ({
-            role: m.role === 'user' ? 'user' : 'model',
-            parts: [{ text: m.content || '' }],
-          })),
-        }),
-        signal,
+        onTokenUsage: (usage) => {
+          setActualTokenUsage(usage);
+        },
+        onError: (error) => {
+          throw new Error(error);
+        }
       }
     );
-
-    if (!response.ok) {
-      const error = await response.json();
-      throw new Error(error.error?.message || 'Google API request failed');
-    }
-
-    const reader = response.body!.getReader();
-    const decoder = new TextDecoder();
-    let buffer = '';
-    let jsonBuffer = ''; // Accumulate all data for fallback parsing
-    let parsedAnyChunk = false; // Track if we successfully parsed any chunk
-
-    while (true) {
-      const { done, value } = await reader.read();
-      if (done) {
-        // Fallback: If no chunks were parsed (formatted JSON response), try parsing the entire buffer
-        if (!parsedAnyChunk && jsonBuffer.trim()) {
-          try {
-            let data = JSON.parse(jsonBuffer.trim());
-            // Handle array response format
-            if (Array.isArray(data) && data.length > 0) {
-              data = data[0];
-            }
-            const text = data.candidates?.[0]?.content?.parts?.[0]?.text;
-            if (text) {
-              setMessages(prev => {
-                const updated = [...prev];
-                const lastMsg = updated[updated.length - 1];
-                if (lastMsg && lastMsg.role === 'assistant') {
-                  lastMsg.content = text;
-                }
-                return updated;
-              });
-            }
-          } catch (e) {
-            console.warn('Failed to parse accumulated JSON buffer:', e);
-          }
-        }
-        break;
-      }
-
-      const chunk = decoder.decode(value, { stream: true });
-      buffer += chunk;
-      jsonBuffer += chunk; // Accumulate for fallback
-
-      const lines = buffer.split('\n');
-      buffer = lines.pop() || '';
-
-      for (const line of lines) {
-        if (!line.trim()) continue;
-
-        try {
-          const json = JSON.parse(line);
-          const text = json.candidates?.[0]?.content?.parts?.[0]?.text;
-          if (text) {
-            parsedAnyChunk = true;
-            setMessages(prev => {
-              const updated = [...prev];
-              const lastMsg = updated[updated.length - 1];
-              if (lastMsg && lastMsg.role === 'assistant') {
-                lastMsg.content += text;
-              }
-              return updated;
-            });
-          }
-
-          // Extract token usage from Google's usageMetadata
-          if (json.usageMetadata) {
-            const usage = {
-              promptTokens: json.usageMetadata.promptTokenCount || 0,
-              completionTokens: json.usageMetadata.candidatesTokenCount || 0,
-              totalTokens: json.usageMetadata.totalTokenCount || 0
-            };
-            setActualTokenUsage(usage);
-            console.log('[Google] Token usage:', usage);
-          }
-        } catch (e) {
-          // Skip invalid JSON (expected for formatted responses)
-        }
-      }
-    }
-  };
-
-  // Get active tab context for Browser Tools (Improvement #2)
-  const getActiveTabContext = async (): Promise<string> => {
-    try {
-      const tabInfo = await new Promise<{url: string, title: string}>((resolve) => {
-        chrome.runtime.sendMessage({ type: 'GET_TAB_INFO' }, (response) => {
-          resolve(response || { url: '', title: '' });
-        });
-      });
-
-      if (!tabInfo.url || tabInfo.url.startsWith('chrome://') || tabInfo.url.startsWith('chrome-extension://')) {
-        return ''; // Skip for internal pages
-      }
-
-      // Try to get selected text from page
-      let selectedText = '';
-      try {
-        const tabs = await chrome.tabs.query({ active: true, currentWindow: true });
-        if (tabs[0]?.id) {
-          const result = await chrome.tabs.sendMessage(tabs[0].id, { type: 'GET_SELECTION' });
-          selectedText = result?.selection || '';
-        }
-      } catch (e) {
-        // Selection not available, that's okay
-      }
-
-      // Format context string
-      let context = `\n\n[Page Context: ${tabInfo.title} - ${tabInfo.url}]`;
-      if (selectedText) {
-        context += `\n[Selected Text: "${selectedText.slice(0, 200)}${selectedText.length > 200 ? '...' : ''}"]`;
-      }
-      return context;
-    } catch (e) {
-      return ''; // Fail gracefully
-    }
   };
 
   // Confirmation callback for sensitive actions (Improvement #5)
@@ -1964,33 +1336,8 @@ GUIDELINES:
     // Allow submission if there's input or attachments
     if ((!input.trim() && attachments.length === 0) || isLoading || !settings) return;
 
-    // Automatically seed with tab context when Browser Tools enabled (Improvement #2)
-    let enhancedInput = input;
-    if (browserToolsEnabled) {
-      const tabContext = await getActiveTabContext();
-      if (tabContext) {
-        enhancedInput = input + tabContext;
-      }
-    }
-
-    // Include file attachments in the message content
-    if (attachments.length > 0) {
-      enhancedInput += '\n\n[Attached Files]\n';
-      for (const file of attachments) {
-        if (file.type.startsWith('image/')) {
-          // For images, include as base64 data URL
-          enhancedInput += `\n![${file.name}](${file.dataUrl})\n`;
-        } else if (file.type.startsWith('text/') || file.name.endsWith('.md') || file.name.endsWith('.txt') || file.name.endsWith('.json')) {
-          // For text files, extract text content from data URL
-          const base64Data = file.dataUrl.split(',')[1];
-          const textContent = atob(base64Data);
-          enhancedInput += `\n**File: ${file.name}**\n\`\`\`\n${textContent}\n\`\`\`\n`;
-        } else if (file.type === 'application/pdf') {
-          // For PDFs, just mention the file
-          enhancedInput += `\n**PDF: ${file.name}** (${(file.size / 1024).toFixed(1)} KB)\n`;
-        }
-      }
-    }
+    // Enhance input with tab context and file attachments
+    const enhancedInput = await enhanceInputWithContext(browserToolsEnabled);
 
     const userMessage: Message = {
       id: Date.now().toString(),
@@ -2000,8 +1347,7 @@ GUIDELINES:
 
     const newMessages = [...messages, userMessage];
     setMessages(newMessages);
-    setInput('');
-    setAttachments([]); // Clear attachments after submission
+    clearInput(); // Clear input and attachments after submission
     setIsLoading(true);
     setIsUserScrolled(false); // Reset scroll state when user sends message
 
@@ -2039,87 +1385,88 @@ GUIDELINES:
             return;
           }
 
-          // Use local LLM browser tools
-          await streamWithLocalLLMBrowserTools(
-            settings,
-            newMessages,
-            (chunk) => {
-              // Append streamed text to assistant's message
-              setMessages(prev => {
-                const updated = [...prev];
-                const lastMsg = updated[updated.length - 1];
-                if (lastMsg && lastMsg.role === 'assistant') {
-                  lastMsg.content += chunk;
-                } else {
-                  updated.push({
-                    id: Date.now().toString(),
-                    role: 'assistant',
-                    content: chunk
-                  });
-                }
-                return updated;
-              });
+          // Use unified browser tools system
+          await streamWithBrowserTools(
+            {
+              provider: 'local',
+              settings,
+              messages: newMessages,
+              signal: abortControllerRef.current?.signal,
+              executeTool: (name, params) => executeTool(name, params, 0, lockedTabId)
             },
-            (screenshot) => {
-              // Insert screenshot inline at current position
-              setMessages(prev => {
-                const updated = [...prev];
-                const lastMsg = updated[updated.length - 1];
-                if (lastMsg && lastMsg.role === 'assistant') {
-                  // Add a special marker that we'll parse later
-                  lastMsg.content += `\n\n[INLINE_SCREENSHOT:${screenshot}]\n\n`;
-                }
-                return updated;
-              });
-            },
-            (action) => {
-              // Track structured action (Improvement #3)
-              setMessages(prev => {
-                const updated = [...prev];
-                const lastMsg = updated[updated.length - 1];
-                if (lastMsg && lastMsg.role === 'assistant') {
-                  if (!lastMsg.actions) {
-                    lastMsg.actions = [];
-                  }
-                  // Update existing action or add new one
-                  const existingIndex = lastMsg.actions.findIndex((a: any) => a.id === action.id);
-                  if (existingIndex >= 0) {
-                    lastMsg.actions[existingIndex] = action;
+            {
+              onChunk: (chunk) => {
+                // Append streamed text to assistant's message
+                setMessages(prev => {
+                  const updated = [...prev];
+                  const lastMsg = updated[updated.length - 1];
+                  if (lastMsg && lastMsg.role === 'assistant') {
+                    lastMsg.content += chunk;
                   } else {
-                    lastMsg.actions.push(action);
+                    updated.push({
+                      id: Date.now().toString(),
+                      role: 'assistant',
+                      content: chunk
+                    });
                   }
-                }
-                return updated;
-              });
-            },
-            requestActionConfirmation, // Improvement #5: Dedicated sensitive-action modal
-            () => {
-              // On complete
-              setIsLoading(false);
-            },
-            (error) => {
-              // On error
-              console.error('[Browser Tools] Error:', error);
-              setMessages(prev => {
-                const updated = [...prev];
-                const lastMsg = updated[updated.length - 1];
-                if (lastMsg && lastMsg.role === 'assistant') {
-                  lastMsg.content += `\n\n❌ Error: ${error}`;
-                }
-                return updated;
-              });
-              setIsLoading(false);
-            },
-            abortControllerRef.current?.signal,
-            (usage) => {
-              // Track actual token usage from LM Studio
-              setActualTokenUsage(usage);
-              console.log('[Browser Tools] Token usage updated:', usage);
+                  return updated;
+                });
+              },
+              onScreenshot: (screenshot) => {
+                // Insert screenshot inline at current position
+                setMessages(prev => {
+                  const updated = [...prev];
+                  const lastMsg = updated[updated.length - 1];
+                  if (lastMsg && lastMsg.role === 'assistant') {
+                    lastMsg.content += `\n\n[INLINE_SCREENSHOT:${screenshot}]\n\n`;
+                  }
+                  return updated;
+                });
+              },
+              onAction: (action) => {
+                // Track structured action
+                setMessages(prev => {
+                  const updated = [...prev];
+                  const lastMsg = updated[updated.length - 1];
+                  if (lastMsg && lastMsg.role === 'assistant') {
+                    if (!lastMsg.actions) {
+                      lastMsg.actions = [];
+                    }
+                    const existingIndex = lastMsg.actions.findIndex((a: any) => a.id === action.id);
+                    if (existingIndex >= 0) {
+                      lastMsg.actions[existingIndex] = action;
+                    } else {
+                      lastMsg.actions.push(action);
+                    }
+                  }
+                  return updated;
+                });
+              },
+              onConfirm: requestActionConfirmation,
+              onComplete: () => {
+                setIsLoading(false);
+              },
+              onError: (error) => {
+                console.error('[Browser Tools] Error:', error);
+                setMessages(prev => {
+                  const updated = [...prev];
+                  const lastMsg = updated[updated.length - 1];
+                  if (lastMsg && lastMsg.role === 'assistant') {
+                    lastMsg.content += `\n\n❌ Error: ${error}`;
+                  }
+                  return updated;
+                });
+                setIsLoading(false);
+              },
+              onTokenUsage: (usage) => {
+                setActualTokenUsage(usage);
+                console.log('[Browser Tools] Token usage updated:', usage);
+              }
             }
           );
 
         } else if (settings.provider === 'google') {
-          // GOOGLE BROWSER TOOLS (Gemini Computer Use)
+          // GOOGLE BROWSER TOOLS (Gemini Computer Use) - Using unified system
           if (!settings.apiKey) {
             setBrowserToolsEnabled(false);
             setMessages(prev => {
@@ -2134,7 +1481,86 @@ GUIDELINES:
             return;
           }
 
-          await streamWithGeminiComputerUse(newMessages);
+          // Use unified browser tools system
+          await streamWithBrowserTools(
+            {
+              provider: 'google',
+              settings,
+              messages: newMessages,
+              signal: abortControllerRef.current?.signal,
+              executeTool: (name, params) => executeTool(name, params, 0, lockedTabId)
+            },
+            {
+              onChunk: (chunk) => {
+                setMessages(prev => {
+                  const updated = [...prev];
+                  const lastMsg = updated[updated.length - 1];
+                  if (lastMsg && lastMsg.role === 'assistant') {
+                    lastMsg.content += chunk;
+                  } else {
+                    updated.push({
+                      id: Date.now().toString(),
+                      role: 'assistant',
+                      content: chunk
+                    });
+                  }
+                  return updated;
+                });
+              },
+              onScreenshot: (screenshot) => {
+                setMessages(prev => {
+                  const updated = [...prev];
+                  const lastMsg = updated[updated.length - 1];
+                  if (lastMsg && lastMsg.role === 'assistant') {
+                    lastMsg.content += `\n\n[INLINE_SCREENSHOT:${screenshot}]\n\n`;
+                  }
+                  return updated;
+                });
+              },
+              onAction: (action) => {
+                setMessages(prev => {
+                  const updated = [...prev];
+                  const lastMsg = updated[updated.length - 1];
+                  if (lastMsg && lastMsg.role === 'assistant') {
+                    if (!lastMsg.actions) {
+                      lastMsg.actions = [];
+                    }
+                    const existingIndex = lastMsg.actions.findIndex((a: any) => a.id === action.id);
+                    if (existingIndex >= 0) {
+                      lastMsg.actions[existingIndex] = action;
+                    } else {
+                      lastMsg.actions.push(action);
+                    }
+                  }
+                  return updated;
+                });
+              },
+              onConfirm: requestActionConfirmation,
+              onComplete: () => {
+                setIsLoading(false);
+              },
+              onError: (error) => {
+                console.error('[Browser Tools] Error:', error);
+                setMessages(prev => {
+                  const updated = [...prev];
+                  const lastMsg = updated[updated.length - 1];
+                  if (lastMsg && lastMsg.role === 'assistant') {
+                    const errorMsg = String(error);
+                    if (errorMsg.includes('Cannot run on this page') || errorMsg.includes('Restricted')) {
+                      lastMsg.content += `\n\n**⚠️ Action Blocked**\n${errorMsg.replace(/^Error:\s*/, '').replace(/\*\*Cannot run on this page\.\*\*/, '').trim()}`;
+                    } else {
+                      lastMsg.content += `\n\n❌ Error: ${error}`;
+                    }
+                  }
+                  return updated;
+                });
+                setIsLoading(false);
+              },
+              onTokenUsage: (usage) => {
+                setActualTokenUsage(usage);
+              }
+            }
+          );
 
         } else {
           // Unknown provider
@@ -2229,7 +1655,7 @@ GUIDELINES:
         // Default to Google
         await streamGoogle(newMessages, abortControllerRef.current.signal);
       }
-      
+
       setIsLoading(false);
     } catch (error: any) {
       console.error('❌ Chat error occurred:');
@@ -2258,40 +1684,13 @@ GUIDELINES:
     }
   };
 
-  // Check if user is scrolled to bottom
-  const isAtBottom = () => {
-    if (!messagesContainerRef.current) return true;
-    const container = messagesContainerRef.current;
-    const threshold = 100; // pixels from bottom
-    return container.scrollHeight - container.scrollTop - container.clientHeight < threshold;
-  };
 
-  // Handle scroll detection
-  const handleScroll = () => {
-    setIsUserScrolled(!isAtBottom());
-  };
-
-  // Auto-scroll to bottom when messages change (unless user scrolled up)
-  useEffect(() => {
-    if (!isUserScrolled) {
-      messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
-    }
-  }, [messages, isUserScrolled]);
-
-  // Attach scroll listener
-  useEffect(() => {
-    const container = messagesContainerRef.current;
-    if (container) {
-      container.addEventListener('scroll', handleScroll);
-      return () => container.removeEventListener('scroll', handleScroll);
-    }
-  }, []);
 
   // Calculate context usage whenever messages change
   useEffect(() => {
     if (messages.length > 0 && settings) {
       const maxTokens = settings.maxContextTokens || 100000;
-      
+
       // Use actual token counts from LM Studio if available, otherwise estimate
       let usage: ContextUsage;
       if (actualTokenUsage) {
@@ -2315,7 +1714,7 @@ GUIDELINES:
         usage = estimateTokenUsage(messages, maxTokens, sessionModel || settings.model);
         console.log('[Browser Tools] Using', usage.countingMethod, 'token counts for', usage.modelType, 'model:', usage.estimatedTokens, '/', maxTokens);
       }
-      
+
       setContextUsage(usage);
 
       // Warn at 95% usage
@@ -2514,161 +1913,27 @@ GUIDELINES:
 
   return (
     <div className="chat-container dark-mode">
-      <div className="chat-header">
-        <div style={{ flex: 1 }}>
-          <h1>Atlas</h1>
-
-          {/* Tab Switcher */}
-          <div style={{
-            display: 'flex',
-            gap: '4px',
-            marginTop: '8px',
-            marginBottom: '8px'
-          }}>
-            <button
-              onClick={() => setActiveTab('chat')}
-              style={{
-                padding: '6px 12px',
-                fontSize: '12px',
-                fontWeight: '500',
-                background: activeTab === 'chat' ? '#4a9eff' : '#2a2a2a',
-                color: activeTab === 'chat' ? '#fff' : '#888',
-                border: 'none',
-                borderRadius: '6px',
-                cursor: 'pointer',
-                transition: 'all 0.2s'
-              }}
-            >
-              💬 Chat
-            </button>
-            <button
-              onClick={() => setActiveTab('automate')}
-              style={{
-                padding: '6px 12px',
-                fontSize: '12px',
-                fontWeight: '500',
-                background: activeTab === 'automate' ? '#4a9eff' : '#2a2a2a',
-                color: activeTab === 'automate' ? '#fff' : '#888',
-                border: 'none',
-                borderRadius: '6px',
-                cursor: 'pointer',
-                transition: 'all 0.2s'
-              }}
-            >
-              🤖 Automate
-            </button>
-          </div>
-
-          <p>
-            {(settings?.provider
-              ? settings.provider === 'local' ? 'Local LLM' : settings.provider.charAt(0).toUpperCase() + settings.provider.slice(1)
-              : 'Unknown')} · {browserToolsEnabled ? 'gemini-2.5-computer-use-preview-10-2025' : (settings?.model === 'auto' ? 'auto-detect' : settings?.model || 'No model')}
-          </p>
-          
-          {/* Session dropdown */}
-          {sessions.length > 1 && (
-            <select
-              value={currentSessionId}
-              onChange={(e) => switchSession(e.target.value)}
-              style={{
-                marginTop: '8px',
-                padding: '4px 8px',
-                fontSize: '12px',
-                background: '#f7f7f8',
-                border: '1px solid #d9d9e3',
-                borderRadius: '6px',
-                cursor: 'pointer',
-                maxWidth: '200px',
-                overflow: 'hidden',
-                textOverflow: 'ellipsis'
-              }}
-              disabled={isLoading}
-            >
-              {sessions.map(session => (
-                <option key={session.id} value={session.id}>
-                  {session.title} ({new Date(session.updatedAt).toLocaleDateString()})
-                </option>
-              ))}
-            </select>
-          )}
-        </div>
-        <div style={{ display: 'flex', gap: '8px', alignItems: 'center' }}>
-          <button
-            onClick={isRunningTests ? cancelTests : handleRunTests}
-            className={`settings-icon-btn ${showTestPanel ? 'active' : ''}`}
-            title={isRunningTests ? 'Cancel Tests' : 'Test Browser Tools'}
-            disabled={isLoading && !isRunningTests}
-            style={{
-              fontSize: '16px',
-              cursor: isRunningTests ? 'pointer' : undefined,
-              opacity: isRunningTests ? 1 : undefined
-            }}
-          >
-            {isRunningTests ? '⏹' : '🧪'}
-          </button>
-          <button
-            onClick={fetchViewportInfo}
-            className="settings-icon-btn"
-            title={viewportInfo
-              ? `Viewport: ${viewportInfo.viewport.width}x${viewportInfo.viewport.height}`
-              : 'Check Viewport Dimensions'}
-            disabled={isLoading}
-            style={{
-              fontSize: '16px',
-              position: 'relative'
-            }}
-          >
-            📐
-            {viewportInfo && (
-              <span style={{
-                fontSize: '9px',
-                position: 'absolute',
-                bottom: '2px',
-                right: '2px',
-                background: '#4CAF50',
-                borderRadius: '50%',
-                width: '6px',
-                height: '6px'
-              }}></span>
-            )}
-          </button>
-          <button
-            onClick={toggleBrowserTools}
-            className={`settings-icon-btn ${browserToolsEnabled ? 'active' : ''}`}
-            title={browserToolsEnabled ? 'Disable Browser Tools' : 'Enable Browser Tools'}
-            disabled={isLoading}
-          >
-            {browserToolsEnabled ? '◉' : '○'}
-          </button>
-          <button
-            onClick={newChat}
-            className="settings-icon-btn"
-            title="New Chat"
-            disabled={isLoading}
-          >
-            +
-          </button>
-          <button
-            onClick={() => deleteSession(currentSessionId)}
-            className="settings-icon-btn"
-            title="Delete Current Chat"
-            disabled={isLoading || sessions.length <= 1}
-            style={{
-              opacity: sessions.length <= 1 ? 0.5 : 1,
-              cursor: sessions.length <= 1 ? 'not-allowed' : 'pointer'
-            }}
-          >
-            🗑️
-          </button>
-          <button
-            onClick={openSettings}
-            className="settings-icon-btn"
-            title="Settings"
-          >
-            ⋯
-          </button>
-        </div>
-      </div>
+      <ChatHeader
+        activeTab={activeTab}
+        setActiveTab={setActiveTab}
+        settings={settings}
+        browserToolsEnabled={browserToolsEnabled}
+        toggleBrowserTools={handleToggleBrowserTools}
+        sessions={sessions}
+        currentSessionId={currentSessionId}
+        switchSession={switchSession}
+        newChat={newChat}
+        deleteSession={deleteSession}
+        isRunningTests={isRunningTests}
+        cancelTests={cancelTests}
+        handleRunTests={handleRunTests}
+        showTestPanel={showTestPanel}
+        setShowTestPanel={setShowTestPanel}
+        fetchViewportInfo={fetchViewportInfo}
+        viewportInfo={viewportInfo}
+        isLoading={isLoading}
+        openSettings={openSettings}
+      />
 
       {showBrowserToolsWarning && (
         <div style={{
@@ -2724,11 +1989,10 @@ GUIDELINES:
                 marginBottom: '8px',
                 background: '#2d2d2d',
                 borderRadius: '6px',
-                borderLeft: `4px solid ${
-                  result.status === 'pass' ? '#4CAF50' :
+                borderLeft: `4px solid ${result.status === 'pass' ? '#4CAF50' :
                   result.status === 'partial' ? '#FFA726' :
-                  '#F44336'
-                }`
+                    '#F44336'
+                  }`
               }}
             >
               <div style={{
@@ -2756,8 +2020,8 @@ GUIDELINES:
               </div>
               {result.screenshot && (
                 <div style={{ marginTop: '8px', position: 'relative' }}>
-                  <img 
-                    src={result.screenshot} 
+                  <img
+                    src={result.screenshot}
                     alt="Test screenshot"
                     onClick={() => {
                       // Open screenshot in new tab
@@ -2826,195 +2090,58 @@ GUIDELINES:
       {/* Tab Content */}
       {activeTab === 'chat' ? (
         <>
-      <div className="messages-container" ref={messagesContainerRef}>
-        {messages.length === 0 ? (
-          <QuickActions
-            onActionClick={handleQuickAction}
+          <ChatMessages
+            messages={messages}
+            isLoading={isLoading}
             browserToolsEnabled={browserToolsEnabled}
-          />
-        ) : (
-          messages.map((message) => (
-            <div
-              key={message.id}
-              className={`message ${message.role}`}
-            >
-              <div style={{ display: 'flex', flexDirection: 'column', maxWidth: '80%' }}>
-                <div className="message-content">
-                  {message.content ? (
-                    message.role === 'assistant' ? (
-                      <MessageParser content={message.content} />
-                    ) : (
-                      message.content
-                    )
-                  ) : (
-                    isLoading && message.role === 'assistant' && (
-                      <div className="typing-indicator">
-                        <span></span>
-                        <span></span>
-                        <span></span>
-                      </div>
-                    )
-                  )}
-                </div>
-
-                {/* Action Timeline (Improvement #3) */}
-                {message.role === 'assistant' && message.actions && message.actions.length > 0 && (
-                  <div style={{
-                    marginTop: '12px',
-                    padding: '12px',
-                    background: '#1a1a1a',
-                    borderRadius: '6px',
-                    border: '1px solid #333'
-                  }}>
-                    <div style={{
-                      fontSize: '11px',
-                      fontWeight: 'bold',
-                      color: '#888',
-                      marginBottom: '8px',
-                      textTransform: 'uppercase',
-                      letterSpacing: '0.5px'
-                    }}>
-                      🤖 Actions ({message.actions.length})
-                    </div>
-                    {message.actions.map((action: any, idx: number) => (
-                      <div key={action.id || idx} style={{
-                        marginBottom: idx < message.actions.length - 1 ? '8px' : 0,
-                        padding: '8px',
-                        background: '#252525',
-                        borderRadius: '4px',
-                        borderLeft: `3px solid ${
-                          action.status === 'success' ? '#4CAF50' :
-                          action.status === 'failed' ? '#F44336' :
-                          '#FFA726'
-                        }`
-                      }}>
-                        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '4px' }}>
-                          <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
-                            <span style={{ fontSize: '14px' }}>
-                              {action.status === 'success' ? '✓' :
-                               action.status === 'failed' ? '✗' :
-                               '⏳'}
-                            </span>
-                            <span style={{ fontSize: '12px', fontWeight: '500', fontFamily: 'monospace' }}>
-                              {action.display}
-                            </span>
-                          </div>
-                          {action.duration && (
-                            <span style={{ fontSize: '10px', color: '#666' }}>
-                              {(action.duration / 1000).toFixed(2)}s
-                            </span>
-                          )}
-                        </div>
-                        {action.retries && action.retries.length > 0 && (
-                          <div style={{ fontSize: '10px', color: '#888', marginTop: '4px' }}>
-                            {action.retries.length} {action.retries.length === 1 ? 'retry' : 'retries'}
-                          </div>
-                        )}
-                        {action.error && (
-                          <div style={{ fontSize: '11px', color: '#F44336', marginTop: '4px', fontFamily: 'monospace' }}>
-                            {action.error}
-                          </div>
-                        )}
-                      </div>
-                    ))}
-                  </div>
-                )}
-              </div>
-            </div>
-          ))
-        )}
-      </div>
-
-      {/* Context Usage Progress Bar */}
-      {contextUsage && (
-        <ContextUsageBar contextUsage={contextUsage} />
-      )}
-
-      {/* LLM Health Metrics & Model Selector (Improvement #7) */}
-      {settings?.provider === 'local' && (
-        <>
-          <LLMMetricsPanel
-            metrics={metrics}
-            onCheckHealth={handleCheckHealth}
-            isChecking={isCheckingHealth}
-          />
-          <ModelSelector
-            currentModel={sessionModel}
-            onModelChange={setSessionModel}
-            disabled={isLoading}
-          />
-        </>
-      )}
-
-      {/* Message Input Bar with Inline File Attachments */}
-      <form className="input-form" onSubmit={handleSubmit} style={{ position: 'relative' }}>
-        <FileAttachmentsInline
-          attachments={attachments}
-          onAttachmentsChange={setAttachments}
-          disabled={isLoading}
-        />
-
-        <div style={{ display: 'flex', gap: '8px', alignItems: 'flex-end' }}>
-          <input
-            type="text"
-            value={input}
-            onChange={(e) => setInput(e.target.value)}
-            onKeyDown={(e) => {
-              // Prevent Enter from triggering unintended actions when submit is disabled
-              if (e.key === 'Enter' && !input.trim() && attachments.length === 0) {
-                e.preventDefault();
-              }
-            }}
-            placeholder="Message Atlas..."
-            disabled={isLoading}
-            className="chat-input"
-            style={{ flex: 1 }}
+            messagesContainerRef={messagesContainerRef}
+            messagesEndRef={messagesEndRef}
+            onActionClick={handleQuickAction}
           />
 
-          {/* Attach Files Button */}
-          <button
-            type="button"
-            onClick={() => {
-              const fileInput = document.querySelector('input[type="file"]') as HTMLInputElement;
-              if (fileInput) fileInput.click();
-            }}
-            disabled={isLoading}
-            className="settings-icon-btn"
-            title="Attach files"
-            style={{
-              fontSize: '18px',
-              padding: '8px 12px',
-              background: '#2a2a2a',
-              border: '1px solid #444',
-              borderRadius: '6px',
-              cursor: isLoading ? 'not-allowed' : 'pointer',
-              opacity: isLoading ? 0.5 : 1
-            }}
-          >
-            📎
-          </button>
-
-          {/* Send/Stop Button */}
-          {isLoading ? (
-            <button
-              type="button"
-              onClick={stop}
-              className="send-button stop-button"
-            >
-              ⬛
-            </button>
-          ) : (
-            <button
-              type="submit"
-              disabled={!input.trim() && attachments.length === 0}
-              className="send-button"
-            >
-              ⏎
-            </button>
+          {/* Context Usage Progress Bar */}
+          {contextUsage && (
+            <ContextUsageBar contextUsage={contextUsage} />
           )}
-        </div>
-      </form>
-      <div ref={messagesEndRef} />
+
+          {/* LLM Health Metrics & Model Selector (Improvement #7) */}
+          {settings?.provider === 'local' && (
+            <>
+              <LLMMetricsPanel
+                metrics={metrics}
+                onCheckHealth={handleCheckHealth}
+                isChecking={isCheckingHealth}
+              />
+              <ModelSelector
+                currentModel={sessionModel}
+                onModelChange={setSessionModel}
+                disabled={isLoading}
+                availableModels={settings?.availableModels}
+                defaultModel={settings?.model}
+              />
+            </>
+          )}
+
+          {/* Message Input Bar with Inline File Attachments */}
+          <div style={{ position: 'relative' }}>
+            <TemplateAutocomplete
+              isVisible={showAutocomplete}
+              filterText={autocompleteFilter}
+              templates={availableTemplates}
+              onSelect={handleAutocompleteSelect}
+              selectedIndex={autocompleteSelectedIndex}
+            />
+            <ChatInput
+              input={input}
+              setInput={setInput}
+              attachments={attachments}
+              setAttachments={setAttachments}
+              isLoading={isLoading}
+              handleSubmit={handleSubmit}
+              stop={stop}
+              onKeyDown={handleInputKeyDown}
+            />
+          </div>
         </>
       ) : (
         <AutomateTab onRunJob={handleRunAutomationJob} />
@@ -3042,9 +2169,21 @@ GUIDELINES:
       {/* Template Manager */}
       <TemplateManager
         isOpen={showTemplateManager}
-        onClose={() => setShowTemplateManager(false)}
-        onUseTemplate={(prompt) => {
+        onClose={() => {
+          setShowTemplateManager(false);
+          setTemplateManagerMode('browse');
+        }}
+        initialCreateMode={templateManagerMode === 'create'}
+        onUseTemplate={(prompt, template) => {
           setInput(prompt);
+
+          // Smart Activation: Check if template requires Browser Tools
+          if (template.requiresBrowserTools && !browserToolsEnabled) {
+            if (confirm(`🤖 This template requires Browser Tools.\n\nEnable them now?`)) {
+              setBrowserToolsEnabled(true);
+            }
+          }
+
           setTimeout(() => {
             const form = document.querySelector('.input-form') as HTMLFormElement;
             if (form) {

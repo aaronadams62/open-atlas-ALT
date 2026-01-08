@@ -1,5 +1,7 @@
 // Background service worker for the extension
 
+import { getInteractiveElements } from './browserTools/shared/domMarking';
+
 // Memory store for browser context
 interface BrowserMemory {
   recentPages: Array<{ url: string; title: string; timestamp: number; context?: any }>;
@@ -51,7 +53,7 @@ chrome.commands.onCommand.addListener((command, tab) => {
               chrome.runtime.sendMessage({
                 type: 'KEYBOARD_COMMAND',
                 command: command
-              }).catch(() => {});
+              }).catch(() => { });
             }, 100);
           });
         }
@@ -154,10 +156,15 @@ chrome.runtime.onMessage.addListener((request, _sender, sendResponse) => {
   if (request.type === 'GET_PAGE_CONTEXT') {
     (async () => {
       try {
-        const tabs = await chrome.tabs.query({ active: true, currentWindow: true });
-        if (tabs[0]?.id) {
-          await ensureContentScript(tabs[0].id);
-          const response = await chrome.tabs.sendMessage(tabs[0].id, { type: 'GET_PAGE_CONTEXT' });
+        let tabId = request.tabId;
+        if (!tabId) {
+          const tabs = await chrome.tabs.query({ active: true, currentWindow: true });
+          tabId = tabs[0]?.id;
+        }
+
+        if (tabId) {
+          await ensureContentScript(tabId);
+          const response = await chrome.tabs.sendMessage(tabId, { type: 'GET_PAGE_CONTEXT' });
           sendResponse(response); // Return response directly, not wrapped
         } else {
           sendResponse({ success: false, error: 'No active tab found' });
@@ -173,23 +180,28 @@ chrome.runtime.onMessage.addListener((request, _sender, sendResponse) => {
   if (request.type === 'EXECUTE_ACTION') {
     (async () => {
       try {
-        const tabs = await chrome.tabs.query({ active: true, currentWindow: true });
-        if (tabs[0]?.id) {
-          await ensureContentScript(tabs[0].id);
-          
+        let tabId = request.tabId;
+        if (!tabId) {
+          const tabs = await chrome.tabs.query({ active: true, currentWindow: true });
+          tabId = tabs[0]?.id;
+        }
+
+        if (tabId) {
+          await ensureContentScript(tabId);
+
           // Fix: Handle both {coordinates: {x, y}} and direct {x, y} formats for backward compatibility
           let coordinates = request.coordinates;
           if (!coordinates && request.x !== undefined && request.y !== undefined) {
             coordinates = { x: request.x, y: request.y };
           }
-          
+
           // Fix: Handle both {value} and {text} parameters for typing actions
           let value = request.value;
           if (!value && request.text !== undefined) {
             value = request.text;
           }
-          
-          const response = await chrome.tabs.sendMessage(tabs[0].id, {
+
+          const response = await chrome.tabs.sendMessage(tabId, {
             type: 'EXECUTE_ACTION',
             action: request.action,
             target: request.target,
@@ -217,10 +229,15 @@ chrome.runtime.onMessage.addListener((request, _sender, sendResponse) => {
   if (request.type === 'SHOW_AUTOMATION_BORDER') {
     (async () => {
       try {
-        const tabs = await chrome.tabs.query({ active: true, currentWindow: true });
-        if (tabs[0]?.id) {
-          await ensureContentScript(tabs[0].id);
-          await chrome.tabs.sendMessage(tabs[0].id, { type: 'SHOW_AUTOMATION_BORDER' });
+        let tabId = request.tabId;
+        if (!tabId) {
+          const tabs = await chrome.tabs.query({ active: true, currentWindow: true });
+          tabId = tabs[0]?.id;
+        }
+
+        if (tabId) {
+          await ensureContentScript(tabId);
+          await chrome.tabs.sendMessage(tabId, { type: 'SHOW_AUTOMATION_BORDER' });
           sendResponse({ success: true });
         } else {
           sendResponse({ success: false, error: 'No active tab found' });
@@ -236,9 +253,14 @@ chrome.runtime.onMessage.addListener((request, _sender, sendResponse) => {
   if (request.type === 'HIDE_AUTOMATION_BORDER') {
     (async () => {
       try {
-        const tabs = await chrome.tabs.query({ active: true, currentWindow: true });
-        if (tabs[0]?.id) {
-          await chrome.tabs.sendMessage(tabs[0].id, { type: 'HIDE_AUTOMATION_BORDER' });
+        let tabId = request.tabId;
+        if (!tabId) {
+          const tabs = await chrome.tabs.query({ active: true, currentWindow: true });
+          tabId = tabs[0]?.id;
+        }
+
+        if (tabId) {
+          await chrome.tabs.sendMessage(tabId, { type: 'HIDE_AUTOMATION_BORDER' });
           sendResponse({ success: true });
         } else {
           sendResponse({ success: false, error: 'No active tab found' });
@@ -254,10 +276,15 @@ chrome.runtime.onMessage.addListener((request, _sender, sendResponse) => {
   if (request.type === 'SHOW_AI_CURSOR') {
     (async () => {
       try {
-        const tabs = await chrome.tabs.query({ active: true, currentWindow: true });
-        if (tabs[0]?.id) {
-          await ensureContentScript(tabs[0].id);
-          await chrome.tabs.sendMessage(tabs[0].id, { 
+        let tabId = request.tabId;
+        if (!tabId) {
+          const tabs = await chrome.tabs.query({ active: true, currentWindow: true });
+          tabId = tabs[0]?.id;
+        }
+
+        if (tabId) {
+          await ensureContentScript(tabId);
+          await chrome.tabs.sendMessage(tabId, {
             type: 'SHOW_AI_CURSOR',
             x: request.x,
             y: request.y
@@ -277,9 +304,14 @@ chrome.runtime.onMessage.addListener((request, _sender, sendResponse) => {
   if (request.type === 'HIDE_AI_CURSOR') {
     (async () => {
       try {
-        const tabs = await chrome.tabs.query({ active: true, currentWindow: true });
-        if (tabs[0]?.id) {
-          await chrome.tabs.sendMessage(tabs[0].id, { type: 'HIDE_AI_CURSOR' });
+        let tabId = request.tabId;
+        if (!tabId) {
+          const tabs = await chrome.tabs.query({ active: true, currentWindow: true });
+          tabId = tabs[0]?.id;
+        }
+
+        if (tabId) {
+          await chrome.tabs.sendMessage(tabId, { type: 'HIDE_AI_CURSOR' });
           sendResponse({ success: true });
         } else {
           sendResponse({ success: false, error: 'No active tab found' });
@@ -295,9 +327,14 @@ chrome.runtime.onMessage.addListener((request, _sender, sendResponse) => {
   if (request.type === 'HIDE_OVERLAYS_FOR_SCREENSHOT') {
     (async () => {
       try {
-        const tabs = await chrome.tabs.query({ active: true, currentWindow: true });
-        if (tabs[0]?.id) {
-          await chrome.tabs.sendMessage(tabs[0].id, { type: 'HIDE_OVERLAYS_FOR_SCREENSHOT' });
+        let tabId = request.tabId;
+        if (!tabId) {
+          const tabs = await chrome.tabs.query({ active: true, currentWindow: true });
+          tabId = tabs[0]?.id;
+        }
+
+        if (tabId) {
+          await chrome.tabs.sendMessage(tabId, { type: 'HIDE_OVERLAYS_FOR_SCREENSHOT' });
           sendResponse({ success: true });
         } else {
           sendResponse({ success: false, error: 'No active tab found' });
@@ -309,13 +346,27 @@ chrome.runtime.onMessage.addListener((request, _sender, sendResponse) => {
     return true;
   }
 
+  // Handle Emergency Stop from page
+  if (request.type === 'STOP_AUTOMATION') {
+    console.log('[Background] Relay STOP_AUTOMATION to sidepanel');
+    chrome.runtime.sendMessage({ type: 'STOP_AUTOMATION' }).catch(() => {
+      console.warn('[Background] Failed to relay STOP_AUTOMATION (Sidepanel might be closed)');
+    });
+    return false;
+  }
+
   // Restore overlays after screenshot
   if (request.type === 'RESTORE_OVERLAYS') {
     (async () => {
       try {
-        const tabs = await chrome.tabs.query({ active: true, currentWindow: true });
-        if (tabs[0]?.id) {
-          await chrome.tabs.sendMessage(tabs[0].id, { type: 'RESTORE_OVERLAYS' });
+        let tabId = request.tabId;
+        if (!tabId) {
+          const tabs = await chrome.tabs.query({ active: true, currentWindow: true });
+          tabId = tabs[0]?.id;
+        }
+
+        if (tabId) {
+          await chrome.tabs.sendMessage(tabId, { type: 'RESTORE_OVERLAYS' });
           sendResponse({ success: true });
         } else {
           sendResponse({ success: false, error: 'No active tab found' });
@@ -385,13 +436,39 @@ chrome.runtime.onMessage.addListener((request, _sender, sendResponse) => {
           throw new Error('Window ID is undefined');
         }
 
+        // Check if we are locking to a specific tab
+        if (request.tabId) {
+          activeTab = await chrome.tabs.get(request.tabId);
+          if (!activeTab) {
+            throw new Error(`Locked tab ${request.tabId} not found`);
+          }
+        }
+
         // Capture the visible tab in the current window
-        const dataUrl = await chrome.tabs.captureVisibleTab(currentWindow.id, {
+        const dataUrl = await chrome.tabs.captureVisibleTab(activeTab.windowId, {
           format: 'png',
           quality: 80
         });
 
-        sendResponse({ success: true, screenshot: dataUrl });
+        // Get interactive elements for Set-of-Marks annotation
+        let interactiveElements: any[] = [];
+        let devicePixelRatio = 1;
+        try {
+          const elementsData = await getInteractiveElements(activeTab.id!);
+          interactiveElements = elementsData.elements;
+          devicePixelRatio = elementsData.devicePixelRatio;
+          console.log(`[Screenshot] Found ${interactiveElements.length} interactive elements (DPR: ${devicePixelRatio})`);
+        } catch (error) {
+          console.warn('[Screenshot] Failed to get interactive elements:', error);
+          // Continue without elements - screenshot will be unannotated
+        }
+
+        sendResponse({
+          success: true,
+          screenshot: dataUrl,
+          interactiveElements,
+          devicePixelRatio
+        });
       } catch (error) {
         console.error('❌ Screenshot capture error:', error);
 
@@ -414,9 +491,14 @@ chrome.runtime.onMessage.addListener((request, _sender, sendResponse) => {
   if (request.type === 'NAVIGATE') {
     (async () => {
       try {
-        const tabs = await chrome.tabs.query({ active: true, currentWindow: true });
-        if (tabs[0]?.id) {
-          await chrome.tabs.update(tabs[0].id, { url: request.url });
+        let tabId = request.tabId;
+        if (!tabId) {
+          const tabs = await chrome.tabs.query({ active: true, currentWindow: true });
+          tabId = tabs[0]?.id;
+        }
+
+        if (tabId) {
+          await chrome.tabs.update(tabId, { url: request.url, active: !!request.tabId }); // If explicit tabId, activate it
           sendResponse({ success: true, url: request.url });
         } else {
           sendResponse({ success: false, error: 'No active tab found' });
@@ -432,9 +514,14 @@ chrome.runtime.onMessage.addListener((request, _sender, sendResponse) => {
   if (request.type === 'GO_BACK') {
     (async () => {
       try {
-        const tabs = await chrome.tabs.query({ active: true, currentWindow: true });
-        if (tabs[0]?.id) {
-          await chrome.tabs.goBack(tabs[0].id);
+        let tabId = request.tabId;
+        if (!tabId) {
+          const tabs = await chrome.tabs.query({ active: true, currentWindow: true });
+          tabId = tabs[0]?.id;
+        }
+
+        if (tabId) {
+          await chrome.tabs.goBack(tabId);
           sendResponse({ success: true });
         } else {
           sendResponse({ success: false, error: 'No active tab found' });
@@ -450,9 +537,14 @@ chrome.runtime.onMessage.addListener((request, _sender, sendResponse) => {
   if (request.type === 'GO_FORWARD') {
     (async () => {
       try {
-        const tabs = await chrome.tabs.query({ active: true, currentWindow: true });
-        if (tabs[0]?.id) {
-          await chrome.tabs.goForward(tabs[0].id);
+        let tabId = request.tabId;
+        if (!tabId) {
+          const tabs = await chrome.tabs.query({ active: true, currentWindow: true });
+          tabId = tabs[0]?.id;
+        }
+
+        if (tabId) {
+          await chrome.tabs.goForward(tabId);
           sendResponse({ success: true });
         } else {
           sendResponse({ success: false, error: 'No active tab found' });

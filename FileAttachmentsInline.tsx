@@ -2,15 +2,7 @@
 // Compact file attachment UI integrated into message input bar
 
 import React, { useState, useRef } from 'react';
-
-export interface AttachedFile {
-  id: string;
-  name: string;
-  type: string;
-  size: number;
-  dataUrl: string;
-  preview?: string;
-}
+import { type AttachedFile } from './types';
 
 export interface FileAttachmentsInlineProps {
   attachments: AttachedFile[];
@@ -80,9 +72,9 @@ export function FileAttachmentsInline({ attachments, onAttachmentsChange, disabl
       const isImage = file.type.startsWith('image/');
       const isPDF = file.type === 'application/pdf';
       const isText = file.type.startsWith('text/') ||
-                     file.name.endsWith('.md') ||
-                     file.name.endsWith('.json') ||
-                     file.name.endsWith('.txt');
+        file.name.endsWith('.md') ||
+        file.name.endsWith('.json') ||
+        file.name.endsWith('.txt');
 
       if (!isImage && !isPDF && !isText) {
         alert(`File type "${file.type}" is not supported. Supported types: images, PDFs, and text files.`);
@@ -92,8 +84,8 @@ export function FileAttachmentsInline({ attachments, onAttachmentsChange, disabl
       try {
         const dataUrl = await readFileAsDataUrl(file);
         const preview = isImage ? dataUrl :
-                       isText ? await readFileAsText(file) :
-                       isPDF ? '📄 PDF Document' : '';
+          isText ? await readFileAsText(file) :
+            isPDF ? '📄 PDF Document' : '';
 
         validFiles.push({
           id: `file_${Date.now()}_${Math.random()}`,

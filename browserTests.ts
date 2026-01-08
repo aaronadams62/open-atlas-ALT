@@ -1,13 +1,13 @@
-// Browser Tools Test Suite
-// Validates local LLM capabilities for browser automation
-
-import type { Settings } from './types';
+import type { Settings, Message } from './types';
 import {
   getInteractiveElements,
   annotateScreenshot,
   generateElementList,
   type InteractiveElement
-} from './domMarking';
+} from './browserTools';
+import { GoogleProvider } from './browserTools/providers/GoogleProvider';
+import { LocalLLMProvider } from './browserTools/providers/LocalLLMProvider';
+import type { BaseProvider } from './browserTools/providers/BaseProvider';
 
 export interface TestResult {
   name: string;
@@ -18,6 +18,31 @@ export interface TestResult {
   screenshot?: string;
   data?: any;
   error?: string;
+}
+
+/**
+ * Helper: Get the appropriate provider based on settings
+ */
+function getProvider(settings: Settings): BaseProvider {
+  if (settings.provider === 'google') {
+    if (!settings.apiKey) {
+      throw new Error('Google API key is required');
+    }
+    return new GoogleProvider({
+      apiKey: settings.apiKey,
+      // Force computer use model for tests
+      model: 'gemini-2.5-computer-use-preview-10-2025'
+    });
+  } else {
+    if (!settings.localLLMEndpoint) {
+      throw new Error('Local LLM endpoint is required');
+    }
+    return new LocalLLMProvider({
+      endpoint: settings.localLLMEndpoint,
+      model: settings.model,
+      apiKey: settings.apiKey
+    });
+  }
 }
 
 /**
@@ -47,7 +72,7 @@ export async function testViewportValidation(): Promise<TestResult> {
 
     // Capture screenshot
     const screenshot = await chrome.tabs.captureVisibleTab({ format: 'png' });
-    
+
     // Get screenshot dimensions
     const img = new Image();
     await new Promise((resolve, reject) => {
@@ -59,13 +84,26 @@ export async function testViewportValidation(): Promise<TestResult> {
     const screenshotDimensions = { width: img.width, height: img.height };
     const viewportData = viewport.result;
 
+    if (!viewportData) {
+      throw new Error('Failed to retrieve viewport data from injected script');
+    }
+
     // Calculate monitor and sidebar
     const monitorWidth = window.screen.width;
     const monitorHeight = window.screen.height;
-    const sidebarWidth = monitorWidth - viewportData.width;
+    // const sidebarWidth = monitorWidth - viewportData.width; // Unused variable
 
-    const widthMatch = Math.abs(screenshotDimensions.width - viewportData.width) <= 1;
-    const heightMatch = Math.abs(screenshotDimensions.height - viewportData.height) <= 1;
+    // Calculate expected dimensions based on DPR
+    // Allow for small rounding differences (+/- 2 pixels)
+    const dpr = viewportData.devicePixelRatio;
+    const expectedWidth = viewportData.width * dpr;
+    const expectedHeight = viewportData.height * dpr;
+
+    const widthDiff = Math.abs(screenshotDimensions.width - expectedWidth);
+    const heightDiff = Math.abs(screenshotDimensions.height - expectedHeight);
+
+    const widthMatch = widthDiff <= 2;
+    const heightMatch = heightDiff <= 2;
     const duration = Date.now() - startTime;
 
     if (widthMatch && heightMatch) {
@@ -76,11 +114,10 @@ export async function testViewportValidation(): Promise<TestResult> {
         duration,
         details: `✓ Viewport and screenshot dimensions match!\n\n` +
           `Monitor: ${monitorWidth}x${monitorHeight}\n` +
-          `Sidebar Width: ~${sidebarWidth}px\n` +
-          `Viewport (reported): ${viewportData.width}x${viewportData.height}\n` +
-          `Screenshot (actual): ${screenshotDimensions.width}x${screenshotDimensions.height}\n` +
-          `Device Pixel Ratio: ${viewportData.devicePixelRatio}\n` +
-          `Scroll Position: ${viewportData.scrollX}, ${viewportData.scrollY}\n\n` +
+          `Viewport (CSS): ${viewportData.width}x${viewportData.height}\n` +
+          `Device Pixel Ratio: ${dpr}\n` +
+          `Expected Physical: ~${Math.round(expectedWidth)}x${Math.round(expectedHeight)}\n` +
+          `Screenshot (Actual): ${screenshotDimensions.width}x${screenshotDimensions.height}\n` +
           `✓ Dimensions validated in ${duration}ms`
       };
     } else {
@@ -90,8 +127,12 @@ export async function testViewportValidation(): Promise<TestResult> {
         success: false,
         duration,
         details: `✗ Dimension mismatch detected!\n\n` +
-          `Viewport (reported): ${viewportData.width}x${viewportData.height}\n` +
-          `Screenshot (actual): ${screenshotDimensions.width}x${screenshotDimensions.height}\n` +
+          `Viewport (CSS): ${viewportData.width}x${viewportData.height}\n` +
+          `Device Pixel Ratio: ${dpr}\n` +
+          `Expected Physical: ~${Math.round(expectedWidth)}x${Math.round(expectedHeight)}\n` +
+          `Screenshot (Actual): ${screenshotDimensions.width}x${screenshotDimensions.height}\n` +
+          `Width Diff: ${Math.round(widthDiff)}px\n` +
+          `Height Diff: ${Math.round(heightDiff)}px\n` +
           `Width Match: ${widthMatch ? '✓' : '✗'}\n` +
           `Height Match: ${heightMatch ? '✓' : '✗'}`
       };
@@ -108,6 +149,75 @@ export async function testViewportValidation(): Promise<TestResult> {
 }
 
 /**
+ * Test 00: Configuration Validation
+ * Verifies that the settings are correctly loaded and the provider is configured.
+ */
+export async function testConfiguration(settings: Settings): Promise<TestResult> {
+  const startTime = Date.now();
+  try {
+    const providerType = settings.provider;
+    let details = `Provider: ${providerType}\n`;
+    let success = true;
+
+    if (providerType === 'google') {
+      if (settings.apiKey) {
+        details += `✓ API Key is present\n`;
+        details += `Model: ${settings.model || 'default'}\n`;
+      } else {
+        details += `✗ API Key is MISSING\n`;
+        success = false;
+      }
+    } else if (providerType === 'local') {
+      if (settings.localLLMEndpoint) {
+        details += `✓ Local Endpoint: ${settings.localLLMEndpoint}\n`;
+
+        // Query LM Studio to get the actual loaded model
+        try {
+          const modelsEndpoint = settings.localLLMEndpoint.replace(/\/chat\/completions$/, '/models');
+          const modelsResponse = await fetch(modelsEndpoint);
+          if (modelsResponse.ok) {
+            const modelsData = await modelsResponse.json();
+            // LM Studio returns { data: [{ id: "model-name", ... }] }
+            const loadedModel = modelsData.data?.[0]?.id || settings.model || 'auto';
+            details += `Model: ${loadedModel}\n`;
+            if (loadedModel !== 'auto') {
+              details += `✓ Live model detected from LM Studio\n`;
+            }
+          } else {
+            details += `Model: ${settings.model || 'auto'} (couldn't query /models endpoint)\n`;
+          }
+        } catch (e) {
+          details += `Model: ${settings.model || 'auto'} (couldn't query LM Studio)\n`;
+        }
+      } else {
+        details += `✗ Local Endpoint is MISSING\n`;
+        success = false;
+      }
+    } else {
+      details += `✗ Unknown provider type: ${providerType}\n`;
+      success = false;
+    }
+
+    const duration = Date.now() - startTime;
+    return {
+      name: 'Configuration Validation',
+      status: success ? 'pass' : 'fail',
+      success,
+      duration,
+      details: (success ? `✓ Configuration is valid\n\n` : `✗ Configuration Invalid\n\n`) + details
+    };
+  } catch (error: any) {
+    return {
+      name: 'Configuration Validation',
+      status: 'fail',
+      success: false,
+      details: `✗ Failed to validate configuration\n\nError: ${error.message}`,
+      error: error.message
+    };
+  }
+}
+
+/**
  * Test 1: Endpoint Reachability
  */
 export async function testEndpointReachability(settings: Settings): Promise<TestResult> {
@@ -116,45 +226,46 @@ export async function testEndpointReachability(settings: Settings): Promise<Test
     const controller = new AbortController();
     const timeoutId = setTimeout(() => controller.abort(), 420000);
 
-    const response = await fetch(settings.localLLMEndpoint!, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        model: settings.model && settings.model !== 'auto' ? settings.model : undefined,
-        messages: [{ role: 'user', content: 'Hello! Please respond with just "OK"' }],
-        max_tokens: 10
-      }),
-      signal: controller.signal
-    });
+    const provider = getProvider(settings);
+    const messages: Message[] = [{
+      id: 'test-1',
+      role: 'user',
+      content: 'Hello! Please respond with just "OK"'
+    }];
+
+    const response = await provider.callLLM(
+      messages,
+      '', // no screenshot
+      [], // no tools
+      '', // no system prompt
+      controller.signal
+    );
 
     clearTimeout(timeoutId);
     const duration = Date.now() - startTime;
 
-    if (response.ok) {
-      const data = await response.json();
-      return {
-        name: 'Endpoint Reachability',
-        status: 'pass',
-        success: true,
-        duration,
-        details: `✓ Endpoint is reachable!\n\nResponse Time: ${duration}ms\nStatus: ${response.status} ${response.statusText}`,
-        data
-      };
-    } else {
-      const error = await response.text();
-      throw new Error(`HTTP ${response.status}: ${error}`);
-    }
+    return {
+      name: 'Endpoint Reachability',
+      status: 'pass',
+      success: true,
+      duration,
+      details: `✓ Endpoint is reachable!\n\nResponse Time: ${duration}ms\nResponse: ${response.text}`,
+      data: response
+    };
   } catch (error: any) {
     return {
       name: 'Endpoint Reachability',
       status: 'fail',
       success: false,
-      details: `✗ Failed to connect to endpoint\n\nError: ${error.message}\n\nTroubleshooting:\n- Is LM Studio running?\n- Is the local server started?\n- Check the endpoint URL`,
+      details: `✗ Failed to connect to endpoint\n\nError: ${error.message}\n\nTroubleshooting:\n- Is LM Studio running?\n- Is the local server started?\n- Check the endpoint URL\n- Check API Key if using Google Provider`,
       error: error.message
     };
   }
 }
 
+/**
+ * Test 2: Function Calling Support
+ */
 /**
  * Test 2: Function Calling Support
  */
@@ -180,40 +291,42 @@ export async function testFunctionCalling(settings: Settings): Promise<TestResul
     const controller = new AbortController();
     const timeoutId = setTimeout(() => controller.abort(), 420000);
 
-    const response = await fetch(settings.localLLMEndpoint!, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        model: settings.model && settings.model !== 'auto' ? settings.model : undefined,
-        messages: [{ role: 'user', content: 'Please click at coordinates x=500, y=300' }],
-        tools: tools,
-        tool_choice: 'auto'
-      }),
-      signal: controller.signal
-    });
+    const provider = getProvider(settings);
+    const messages: Message[] = [{
+      id: 'test-2',
+      role: 'user',
+      content: 'Please click at coordinates x=500, y=300. You MUST use the "click" tool.\n\n(IMPORTANT: Output a JSON code block for the tool call. Do not just describe the action.)'
+    }];
+
+    const response = await provider.callLLM(
+      messages,
+      '', // no screenshot
+      tools,
+      '', // no system prompt
+      controller.signal
+    );
 
     clearTimeout(timeoutId);
     const duration = Date.now() - startTime;
-    const data = await response.json();
-    const hasToolCalls = data.choices?.[0]?.message?.tool_calls?.length > 0;
+    const hasToolCalls = response.toolCalls && response.toolCalls.length > 0;
 
     if (hasToolCalls) {
-      const toolCall = data.choices[0].message.tool_calls[0];
+      const toolCall = response.toolCalls[0];
       return {
         name: 'Function Calling Support',
         status: 'pass',
         success: true,
         duration,
-        details: `✓ Function calling is supported!\n\nResponse Time: ${duration}ms\nTool Call: ${toolCall.function?.name}(${toolCall.function?.arguments})`,
-        data
+        details: `✓ Function calling is supported!\n\nResponse Time: ${duration}ms\nTool Call: ${toolCall.name}(${JSON.stringify(toolCall.arguments)})`,
+        data: response
       };
     } else {
       return {
         name: 'Function Calling Support',
         status: 'fail',
         success: false,
-        details: `✗ Function calling not detected\n\nThe model did not return tool_calls in the expected format.`,
-        data
+        details: `✗ Function calling not detected\n\nThe model did not return tool_calls in the expected format.\n\nRaw Response:\n${response.text || '(empty)'}`,
+        data: response
       };
     }
   } catch (error: any) {
@@ -227,6 +340,9 @@ export async function testFunctionCalling(settings: Settings): Promise<TestResul
   }
 }
 
+/**
+ * Test 3: Vision Support
+ */
 /**
  * Test 3: Vision Support
  */
@@ -249,28 +365,24 @@ export async function testVision(settings: Settings): Promise<TestResult> {
     const controller = new AbortController();
     const timeoutId = setTimeout(() => controller.abort(), 420000);
 
-    const response = await fetch(settings.localLLMEndpoint!, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        model: settings.model && settings.model !== 'auto' ? settings.model : undefined,
-        messages: [
-          {
-            role: 'user',
-            content: [
-              { type: 'text', text: 'What color is this image? What text do you see?' },
-              { type: 'image_url', image_url: { url: testImage } }
-            ]
-          }
-        ]
-      }),
-      signal: controller.signal
-    });
+    const provider = getProvider(settings);
+    const messages: Message[] = [{
+      id: 'test-3',
+      role: 'user',
+      content: 'What color is this image? What text do you see?'
+    }];
+
+    const response = await provider.callLLM(
+      messages,
+      testImage, // screenshot
+      [], // no tools
+      '', // no system prompt
+      controller.signal
+    );
 
     clearTimeout(timeoutId);
     const duration = Date.now() - startTime;
-    const data = await response.json();
-    const responseText = data.choices?.[0]?.message?.content || '';
+    const responseText = response.text || '';
     const mentionsRed = responseText.toLowerCase().includes('red');
     const mentionsText = responseText.toLowerCase().includes('test');
 
@@ -281,7 +393,7 @@ export async function testVision(settings: Settings): Promise<TestResult> {
         success: true,
         duration,
         details: `✓ Vision is supported!\n\nResponse Time: ${duration}ms\nModel Response: ${responseText}\n\nDetected Red: ${mentionsRed ? '✓' : '✗'}\nDetected Text: ${mentionsText ? '✓' : '✗'}`,
-        data
+        data: response
       };
     } else {
       return {
@@ -289,7 +401,7 @@ export async function testVision(settings: Settings): Promise<TestResult> {
         status: 'fail',
         success: false,
         details: `✗ Vision not working correctly\n\nExpected: Mention of "red" color and "TEST" text\nGot: ${responseText}`,
-        data
+        data: response
       };
     }
   } catch (error: any) {
@@ -343,13 +455,13 @@ async function drawMarkersOnScreenshot(
       ctx.strokeStyle = '#FF0000';
       ctx.lineWidth = 3;
       const crosshairSize = 20;
-      
+
       // Vertical line
       ctx.beginPath();
       ctx.moveTo(aiClick.x, aiClick.y - crosshairSize);
       ctx.lineTo(aiClick.x, aiClick.y + crosshairSize);
       ctx.stroke();
-      
+
       // Horizontal line
       ctx.beginPath();
       ctx.moveTo(aiClick.x - crosshairSize, aiClick.y);
@@ -416,7 +528,7 @@ export async function testVisionWithFunctionCalling(settings: Settings): Promise
   try {
     // Navigate to google.com in new tab
     newTab = await chrome.tabs.create({ url: 'https://www.google.com', active: true });
-    
+
     if (!newTab.id) {
       throw new Error('Could not create new tab');
     }
@@ -427,7 +539,7 @@ export async function testVisionWithFunctionCalling(settings: Settings): Promise
     // === SET-OF-MARKS APPROACH ===
     // Step 1: Capture base screenshot
     const baseScreenshot = await chrome.tabs.captureVisibleTab({ format: 'png' });
-    
+
     // Step 2: Get interactive elements from DOM (SAME MOMENT)
     let elements: InteractiveElement[] = [];
     let devicePixelRatio = 1;
@@ -452,14 +564,14 @@ export async function testVisionWithFunctionCalling(settings: Settings): Promise
     }
 
     // Step 4: Find the search bar element ID and validate
-    const searchBarElement = elements.find(el => 
+    const searchBarElement = elements.find(el =>
       el.tag === 'TEXTAREA' || el.tag === 'INPUT'
     );
 
     if (!searchBarElement) {
       // Close tab before returning error
       await chrome.tabs.remove(newTab.id);
-      
+
       return {
         name: 'Vision + Function Calling',
         status: 'fail',
@@ -507,18 +619,11 @@ export async function testVisionWithFunctionCalling(settings: Settings): Promise
     const controller = new AbortController();
     const timeoutId = setTimeout(() => controller.abort(), 420000);
 
-    const response = await fetch(settings.localLLMEndpoint!, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        model: settings.model && settings.model !== 'auto' ? settings.model : undefined,
-        messages: [
-          {
-            role: 'user',
-            content: [
-              {
-                type: 'text',
-                text: `You are a browser automation assistant. This is a screenshot of Google's homepage.
+    const provider = getProvider(settings);
+    const messages: Message[] = [{
+      id: 'test-4',
+      role: 'user',
+      content: `You are a browser automation assistant. This is a screenshot of Google's homepage.
 
 🎯 TASK: Type "HI google" into the search bar.
 
@@ -535,33 +640,39 @@ ${elementList}
   - press_enter: false
 
 ⚠️ USE ELEMENT IDs, NOT COORDINATES! This ensures 100% accuracy.`
-              },
-              { type: 'image_url', image_url: { url: annotatedScreenshot } }
-            ]
-          }
-        ],
-        tools: tools,
-        tool_choice: 'auto'
-      }),
-      signal: controller.signal
-    });
+    }];
+
+    const response = await provider.callLLM(
+      messages,
+      annotatedScreenshot,
+      tools,
+      '', // no system prompt
+      controller.signal
+    );
 
     clearTimeout(timeoutId);
     const duration = Date.now() - startTime;
-    const data = await response.json();
 
-    console.log('🔍 [Test 4 SoM Debug] Full LLM Response:', JSON.stringify(data, null, 2));
+    console.log('🔍 [Test 4 SoM Debug] Full LLM Response:', JSON.stringify(response, null, 2));
 
-    const hasToolCalls = data.choices?.[0]?.message?.tool_calls?.length > 0;
+    const hasToolCalls = response.toolCalls && response.toolCalls.length > 0;
 
     if (hasToolCalls) {
-      const toolCall = data.choices[0].message.tool_calls[0];
+      const toolCall = response.toolCalls[0];
       console.log('🔍 [Test 4 SoM Debug] Tool Call:', JSON.stringify(toolCall, null, 2));
 
-      let args = JSON.parse(toolCall.function?.arguments || '{}');
+      let args = toolCall.arguments;
+      if (typeof args === 'string') {
+        try {
+          args = JSON.parse(args);
+        } catch (e) {
+          console.error('Failed to parse tool arguments:', e);
+          args = {};
+        }
+      }
 
       // === VALIDATE SET-OF-MARKS USAGE ===
-      const toolName = toolCall.function?.name;
+      const toolName = toolCall.name;
       const isSetOfMarks = toolName === 'type_in_element';
       const chosenElementId = args.element_id;
       const text = args.text;
@@ -585,7 +696,7 @@ ${elementList}
       if (passedTest) {
         try {
           console.log('🔍 [Test 4 SoM] Executing typing action...');
-          
+
           // Click on the search bar
           await chrome.scripting.executeScript({
             target: { tabId: newTab.id },
@@ -594,7 +705,7 @@ ${elementList}
               if (element) {
                 element.click();
                 element.focus();
-                
+
                 // Type the text
                 if (element instanceof HTMLInputElement || element instanceof HTMLTextAreaElement) {
                   element.value = textToType;
@@ -612,7 +723,7 @@ ${elementList}
           // Capture result screenshot
           resultScreenshot = await chrome.tabs.captureVisibleTab({ format: 'png' });
           actionExecuted = true;
-          
+
           console.log('🔍 [Test 4 SoM] Action executed and result captured!');
         } catch (error: any) {
           console.error('🔍 [Test 4 SoM] Failed to execute action:', error);
@@ -642,23 +753,23 @@ ${elementList}
           `  Element Text: "${searchBarElement.text || '(empty)'}"\n` +
           `  Position: (${Math.round(searchBarElement.rect.centerX)}, ${Math.round(searchBarElement.rect.centerY)})\n` +
           `  Size: ${Math.round(searchBarElement.rect.width)}x${Math.round(searchBarElement.rect.height)}px\n\n` +
-          (chosenElement && !choseCorrectElement ? 
+          (chosenElement && !choseCorrectElement ?
             `⚠️ AI chose wrong element:\n` +
             `  Element #${chosenElement.id}: ${chosenElement.tag}\n` +
             `  Text: "${chosenElement.text || '(empty)'}"\n` +
             `  Position: (${Math.round(chosenElement.rect.centerX)}, ${Math.round(chosenElement.rect.centerY)})\n\n`
             : '') +
-          (actionExecuted ? 
+          (actionExecuted ?
             `✅ AI successfully used Set-of-Marks to find the search bar!\n` +
             `✅ Text "${text}" was typed into the search bar!\n\n` +
             `📸 Screenshot below shows the RESULT with typed text\n` +
             `🟢 Compare this to the initial screenshot with numbered boxes`
-            : 
+            :
             `${passedTest ? '✅ AI successfully used Set-of-Marks to find the search bar!' : '❌ AI failed to identify the correct element'}\n\n` +
             `📸 Screenshot with numbered elements available below\n` +
             `🟢 Green boxes show all interactive elements with their IDs`
           ),
-        data
+        data: response
       };
     } else {
       // Close tab if no tool calls
@@ -679,7 +790,7 @@ ${elementList}
           `❌ The model did not call the type_in_element function.\n\n` +
           `Found ${elements.length} interactive elements on the page.\n` +
           `📸 Screenshot with numbered elements available below`,
-        data
+        data: response
       };
     }
   } catch (error: any) {
@@ -687,7 +798,7 @@ ${elementList}
     if (newTab?.id) {
       try {
         await chrome.tabs.remove(newTab.id);
-      } catch {}
+      } catch { }
     }
 
     return {
@@ -701,6 +812,11 @@ ${elementList}
 }
 
 /**
+ * Helper: Delay for rate limiting
+ */
+const delay = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
+
+/**
  * Run all tests sequentially
  */
 export async function runAllTests(
@@ -709,8 +825,20 @@ export async function runAllTests(
   signal?: AbortSignal
 ): Promise<TestResult[]> {
   const results: TestResult[] = [];
+  const isGoogle = settings.provider === 'google';
+  // Small delay for API stability (paid tier has high rate limits)
+  const RATE_LIMIT_DELAY = 1000; // 1 second
 
   // Check for cancellation before each test
+  if (signal?.aborted) {
+    return results;
+  }
+
+  // Test 00: Configuration
+  const testConfig = await testConfiguration(settings);
+  results.push(testConfig);
+  if (onProgress) onProgress(testConfig);
+
   if (signal?.aborted) {
     return results;
   }
@@ -725,6 +853,11 @@ export async function runAllTests(
   }
 
   // Test 1
+  if (isGoogle) {
+    // Small delay for API stability
+    await delay(RATE_LIMIT_DELAY);
+  }
+
   const test1 = await testEndpointReachability(settings);
   results.push(test1);
   if (onProgress) onProgress(test1);
@@ -734,6 +867,11 @@ export async function runAllTests(
   }
 
   // Test 2
+  if (isGoogle) {
+    // Small delay for API stability
+    await delay(RATE_LIMIT_DELAY);
+  }
+
   const test2 = await testFunctionCalling(settings);
   results.push(test2);
   if (onProgress) onProgress(test2);
@@ -743,6 +881,11 @@ export async function runAllTests(
   }
 
   // Test 3
+  if (isGoogle) {
+    // Small delay for API stability
+    await delay(RATE_LIMIT_DELAY);
+  }
+
   const test3 = await testVision(settings);
   results.push(test3);
   if (onProgress) onProgress(test3);
@@ -752,10 +895,17 @@ export async function runAllTests(
   }
 
   // Test 4
+  if (isGoogle) {
+    // Small delay for API stability
+    await delay(RATE_LIMIT_DELAY);
+  }
+
   const test4 = await testVisionWithFunctionCalling(settings);
   results.push(test4);
   if (onProgress) onProgress(test4);
 
   return results;
 }
+
+
 

@@ -1,6 +1,5 @@
 // Model Selector Component
 // Per-session model selection for local LLM (Improvement #7)
-// Force rebuild - Collapsible functionality added
 
 import React, { useState } from 'react';
 
@@ -8,10 +7,13 @@ export interface ModelSelectorProps {
   currentModel: string;
   onModelChange: (model: string) => void;
   disabled?: boolean;
+  availableModels?: string[];
+  defaultModel?: string;
 }
 
 const COMMON_MODELS = [
   { id: 'auto', name: 'Auto-detect' },
+  { id: 'gemini-2.5-computer-use-preview-10-2025', name: 'Gemini 2.5 Computer Use (Preview)' },
   { id: 'gpt-3.5-turbo', name: 'GPT-3.5 Turbo (Generic)' },
   { id: 'gpt-4', name: 'GPT-4 (Generic)' },
   { id: 'llama-3-70b-instruct', name: 'Llama 3 70B Instruct' },
@@ -23,7 +25,7 @@ const COMMON_MODELS = [
   { id: 'custom', name: 'Custom Model ID...' }
 ];
 
-export function ModelSelector({ currentModel, onModelChange, disabled }: ModelSelectorProps) {
+export function ModelSelector({ currentModel, onModelChange, disabled, availableModels = [], defaultModel }: ModelSelectorProps) {
   const [isExpanded, setIsExpanded] = useState(true);
   const [showCustomInput, setShowCustomInput] = useState(false);
   const [customModelId, setCustomModelId] = useState('');
@@ -46,10 +48,23 @@ export function ModelSelector({ currentModel, onModelChange, disabled }: ModelSe
     }
   };
 
+  // Determine effective models list
+  const autoLabel = defaultModel && defaultModel !== 'auto' && defaultModel !== 'custom'
+    ? `Auto-detect (Default: ${defaultModel})`
+    : 'Auto-detect';
+
+  const effectiveModels = availableModels.length > 0
+    ? [
+      { id: 'auto', name: autoLabel },
+      ...availableModels.map(id => ({ id, name: id })),
+      { id: 'custom', name: 'Custom Model ID...' }
+    ]
+    : COMMON_MODELS.map(m => m.id === 'auto' ? { ...m, name: autoLabel } : m);
+
   // Determine if current model is custom
-  const isCustomModel = !COMMON_MODELS.find(m => m.id === currentModel);
+  const isCustomModel = !effectiveModels.find(m => m.id === currentModel);
   const displayValue = isCustomModel ? 'custom' : currentModel;
-  const displayName = COMMON_MODELS.find(m => m.id === currentModel)?.name || currentModel;
+  const displayName = effectiveModels.find(m => m.id === currentModel)?.name || currentModel;
 
   return (
     <div style={{
@@ -121,7 +136,7 @@ export function ModelSelector({ currentModel, onModelChange, disabled }: ModelSe
           </span>
         )}
       </div>
-      
+
       {isExpanded && (
         <div style={{ padding: '0 12px 8px 12px' }}>
           {!showCustomInput ? (
@@ -143,7 +158,7 @@ export function ModelSelector({ currentModel, onModelChange, disabled }: ModelSe
                   opacity: disabled ? 0.5 : 1
                 }}
               >
-                {COMMON_MODELS.map(model => (
+                {effectiveModels.map(model => (
                   <option key={model.id} value={model.id}>
                     {model.name}
                   </option>
